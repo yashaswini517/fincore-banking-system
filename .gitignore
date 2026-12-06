@@ -1,0 +1,15 @@
+cd "D:\Python Activity\banking_system"
+
+@"
+.env
+__pycache__/
+*.py[cod]
+.venv/
+venv*/
+data/*.csv
+data/*.txt
+data/*.pdf
+data/*.png
+data/*.json
+data/*.db
+"@ | Out-File -FilePath .gitignore -Encoding utf8

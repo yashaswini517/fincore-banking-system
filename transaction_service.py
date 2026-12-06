@@ -1,36 +1,53 @@
-"""Core banking service enforcing:
-1) Customer creation with Savings or Current account selection (starts at ₹0.00 balance until deposit)
-2) Funding Savings or Current account before booking FD or Mutual Fund
-3) Funding FD or Mutual Fund by transferring money from the customer's funded Savings or Current account
-4) ATM card & Cheque book withdrawals, verified Name + Account deletion, and Supabase storage
+"""Unified core banking service supporting Supabase Cloud DB (with Local JSON/CSV fallback).
+
+Combines:
+- Branch-prefixed 14-digit accounts, IFSC codes, Savings/Current/FD/MutualFund products
+- ATM Card + PIN and 25-leaf Cheque Book withdrawal verification
+- FIFO pending queue, LIFO undo stack, O(1) hash map directory, Linked List per-account ledger
+- Rule-based + NumPy 3-sigma fraud detection
+- Supabase PostgREST persistence with automatic local JSON/CSV fallback when `.env` is absent
 """
 
-from datetime import datetime
+import os
+import random
+from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set
+
 from data_structures import (
-    AccountLookupMap,
-    PendingTransactionQueue,
-    RecentTransactionStack,
+    AccountDirectory,
     TransactionLinkedList,
+    TransactionQueue,
+    TransactionStack,
 )
-from database import SupabaseBankingDatabase
+from database import (
+    LocalFileBankingDatabase,
+    SupabaseBankingDatabase,
+    create_database_backend,
+    save_supabase_env,
+)
 from exceptions import (
     InsufficientBalanceError,
     InvalidAccountError,
+    InvalidAmountError,
     InvalidCustomerError,
+    MinimumBalanceViolationError,
+    TransactionUndoError,
+    ValidationError,
 )
 from fraud_detection import FraudDetector
 from models import (
     Account,
+    BRANCH_DIRECTORY,
     Customer,
+    FD_RATE_BY_TENURE,
     Transaction,
     generate_branch_account_number,
     generate_customer_id,
     generate_reference_id,
 )
 from validators import (
-    validate_account_number_format,
+    validate_account_exists,
     validate_account_type,
     validate_active_account,
     validate_address,
@@ -38,76 +55,146 @@ from validators import (
     validate_atm_withdrawal,
     validate_branch_code,
     validate_cheque_withdrawal,
-    validate_dob,
+    validate_dob_and_age,
     validate_email,
     validate_name,
     validate_phone,
     validate_reference_id,
 )
 
-
-FD_RATE_BY_TENURE: Dict[int, float] = {
-    6: 6.50,
-    12: 7.10,
-    24: 7.25,
-    36: 7.40,
-    60: 7.50,
-}
+SAVINGS_MINIMUM_BALANCE = 1000.0
 
 
 class BankingService:
-    """Coordinates customers, primary Savings/Current accounts, FD/MF funding via transfer, and Supabase."""
+    """Coordinates customers, accounts, transactions, fraud checks, and Supabase/local storage."""
 
     def __init__(
         self,
         data_dir: str = "data",
         fraud_detector: Optional[FraudDetector] = None,
-        db: Optional[SupabaseBankingDatabase] = None,
+        db: Optional[Any] = None,
     ) -> None:
-        self.data_dir = Path(data_dir)
-        self.data_dir.mkdir(parents=True, exist_ok=True)
-        self.db = db or SupabaseBankingDatabase()
+        self.data_dir = data_dir
+        os.makedirs(self.data_dir, exist_ok=True)
+        self.db = db or create_database_backend(data_dir=data_dir)
 
         self.customers: Dict[str, Customer] = {}
-        self.account_map = AccountLookupMap()
+        self.account_directory = AccountDirectory()
+        self.account_map = self.account_directory  # Compatibility alias for web_server.py
         self.account_histories: Dict[str, TransactionLinkedList] = {}
-        self.pending_queue = PendingTransactionQueue()
-        self.recent_stack = RecentTransactionStack()
+        self.pending_queue = TransactionQueue()
+        self.recent_stack = TransactionStack()
         self.transactions: List[Transaction] = []
-        self._reference_ids: Set[str] = set()
+        self.reference_ids: Set[str] = set()
         self.fraud_detector = fraud_detector or FraudDetector()
 
-        self.load_data()
+        self.load_all_data()
 
-    def load_data(self) -> None:
+    @property
+    def db_mode(self) -> str:
+        """Return 'supabase' when connected to Supabase Cloud, or 'local' for JSON/CSV."""
+        return getattr(self.db, "mode", "local")
+
+    def load_all_data(self) -> None:
+        """Load customers, accounts, and transactions from the active database backend."""
         self.customers.clear()
-        self.account_map = AccountLookupMap()
+        self.account_directory = AccountDirectory()
+        self.account_map = self.account_directory
         self.account_histories.clear()
-        self.recent_stack = RecentTransactionStack()
+        self.recent_stack = TransactionStack()
         self.transactions.clear()
-        self._reference_ids.clear()
+        self.reference_ids.clear()
 
-        for cust in self.db.fetch_all_customers():
+        custs = self.db.fetch_all_customers()
+        accs = self.db.fetch_all_accounts()
+        txs = self.db.fetch_all_transactions()
+
+        # Auto-seed realistic dataset on first run if using local fallback and completely empty
+        if self.db_mode == "local" and not custs and not accs and not txs:
+            self.seed_sample_data()
+            return
+
+        for cust in custs:
             self.customers[cust.customer_id] = cust
 
-        for acc in self.db.fetch_all_accounts():
+        for acc in accs:
             if not acc.customer_name or acc.customer_name == "Unknown":
                 holder = self.customers.get(acc.customer_id)
                 if holder:
                     acc.customer_name = holder.name
-            self.account_map.add_or_update(acc)
+            self.account_directory.add(acc)
             self.account_histories[acc.account_number] = TransactionLinkedList()
 
-        for tx in self.db.fetch_all_transactions():
-            self.transactions.append(tx)
-            self._reference_ids.add(tx.reference_id)
+        for tx in sorted(txs, key=lambda t: t.timestamp):
+            self._index_loaded_transaction(tx)
+
+    def _index_loaded_transaction(self, tx: Transaction) -> None:
+        self.transactions.append(tx)
+        self.reference_ids.add(tx.reference_id)
+        for acc_num in (tx.source_account, tx.destination_account):
+            if acc_num:
+                self.account_histories.setdefault(acc_num, TransactionLinkedList()).append(tx)
+        if tx.status in {"Success", "Flagged"}:
             self.recent_stack.push(tx)
-            for acc_num in (tx.source_account, tx.destination_account):
-                if acc_num:
-                    self.account_histories.setdefault(acc_num, TransactionLinkedList()).append(tx)
 
-    # --- Step 1: Customer Registration + Primary Savings or Current Account (₹0.00 initial) ---
+    def connect_supabase(
+        self,
+        supabase_url: str,
+        api_key: str,
+        save_to_env: bool = True,
+        env_path: Optional[Path] = None,
+    ) -> None:
+        """Test and switch the active backend to Supabase Cloud PostgreSQL."""
+        candidate = SupabaseBankingDatabase(supabase_url=supabase_url, api_key=api_key)
+        candidate.test_connection()
+        if save_to_env:
+            target_env = env_path or (Path(__file__).resolve().parent / ".env")
+            save_supabase_env(target_env, supabase_url, api_key)
+        self.db = candidate
+        self.load_all_data()
 
+    def sync_current_data_to_supabase(self) -> Dict[str, int]:
+        """Push all currently loaded customers, accounts, and transactions to Supabase."""
+        if self.db_mode != "supabase":
+            raise ValidationError("Connect to Supabase first before syncing data.")
+        for c in self.customers.values():
+            self.db.upsert_customer(c)
+        for a in self.account_directory.all_accounts():
+            self.db.upsert_account(a)
+        for tx in self.transactions:
+            self.db.upsert_transaction(tx)
+        return {
+            "customers": len(self.customers),
+            "accounts": len(self.account_directory),
+            "transactions": len(self.transactions),
+        }
+
+    # ------------------------------------------------------------------
+    # ID & Reference Generators
+    # ------------------------------------------------------------------
+    def _new_unique_customer_id(self) -> str:
+        cid = generate_customer_id()
+        while cid in self.customers:
+            cid = generate_customer_id()
+        return cid
+
+    def _new_unique_account_number(self, branch_code: str, account_type: str) -> str:
+        acc_num = generate_branch_account_number(branch_code, account_type)
+        while self.account_directory.exists(acc_num):
+            acc_num = generate_branch_account_number(branch_code, account_type)
+        return acc_num
+
+    def generate_reference_id(self, custom_ref: Optional[str] = None) -> str:
+        if custom_ref and custom_ref.strip():
+            return validate_reference_id(custom_ref, self.reference_ids)
+        ref = generate_reference_id()
+        while ref in self.reference_ids:
+            ref = generate_reference_id()
+        return ref
+
+    # ------------------------------------------------------------------
+    # Customer Management (CRUD)
+    # ------------------------------------------------------------------
     def create_customer_with_account(
         self,
         name: str,
@@ -117,24 +204,20 @@ class BankingService:
         dob: str,
         primary_account_type: str = "Savings",
         branch_code: str = "0402",
-    ) -> Dict:
-        """Create a customer profile and open their primary Savings or Current account (₹0.00 until funded)."""
+    ) -> Dict[str, Any]:
+        """Create a customer profile and open their primary Savings or Current account."""
         valid_name = validate_name(name)
         valid_phone = validate_phone(phone)
         valid_email = validate_email(email)
         valid_address = validate_address(address)
-        valid_dob = validate_dob(dob)
+        valid_dob = validate_dob_and_age(dob, min_age=18)
         valid_branch = validate_branch_code(branch_code)
         valid_type = validate_account_type(primary_account_type)
         if valid_type not in ("Savings", "Current"):
-            raise InvalidAccountError("Primary account at customer onboarding must be 'Savings' or 'Current'.")
-
-        cust_id = generate_customer_id()
-        while cust_id in self.customers:
-            cust_id = generate_customer_id()
+            raise InvalidAccountError("Primary account at onboarding must be 'Savings' or 'Current'.")
 
         customer = Customer(
-            customer_id=cust_id,
+            customer_id=self._new_unique_customer_id(),
             name=valid_name,
             phone=valid_phone,
             email=valid_email,
@@ -143,10 +226,7 @@ class BankingService:
             branch_code=valid_branch,
         )
 
-        acc_num = generate_branch_account_number(valid_branch, valid_type)
-        while self.account_map.exists(acc_num):
-            acc_num = generate_branch_account_number(valid_branch, valid_type)
-
+        acc_num = self._new_unique_account_number(valid_branch, valid_type)
         rate = 3.50 if valid_type == "Savings" else 0.0
         account = Account(
             account_number=acc_num,
@@ -161,9 +241,8 @@ class BankingService:
         self.db.upsert_customer(customer)
         self.db.upsert_account(account)
         self.customers[customer.customer_id] = customer
-        self.account_map.add_or_update(account)
+        self.account_directory.add(account)
         self.account_histories[acc_num] = TransactionLinkedList()
-
         return {"customer": customer, "account": account}
 
     def create_customer(
@@ -174,26 +253,30 @@ class BankingService:
         address: str,
         dob: str,
         branch_code: str = "0402",
-        primary_account_type: str = "Savings",
     ) -> Customer:
-        return self.create_customer_with_account(
-            name=name,
-            phone=phone,
-            email=email,
-            address=address,
-            dob=dob,
-            primary_account_type=primary_account_type,
-            branch_code=branch_code,
-        )["customer"]
+        """Create a standalone customer profile."""
+        customer = Customer(
+            customer_id=self._new_unique_customer_id(),
+            name=validate_name(name),
+            phone=validate_phone(phone),
+            email=validate_email(email),
+            address=validate_address(address),
+            dob=validate_dob_and_age(dob, min_age=18),
+            branch_code=validate_branch_code(branch_code),
+        )
+        self.db.upsert_customer(customer)
+        self.customers[customer.customer_id] = customer
+        return customer
 
     def get_customer(self, customer_id: str) -> Customer:
-        cid = customer_id.strip().upper()
-        if cid not in self.customers:
-            raise InvalidCustomerError(f"Customer '{cid}' not found.")
-        return self.customers[cid]
+        cid = (customer_id or "").strip().upper()
+        customer = self.customers.get(cid)
+        if customer is None:
+            raise InvalidCustomerError(f"Customer ID '{customer_id}' not found.")
+        return customer
 
     def list_customers(self) -> List[Customer]:
-        return list(self.customers.values())
+        return sorted(self.customers.values(), key=lambda c: c.customer_id)
 
     def update_customer(
         self,
@@ -214,127 +297,100 @@ class BankingService:
         if address is not None and address.strip():
             customer.address = validate_address(address)
         if dob is not None and dob.strip():
-            customer.dob = validate_dob(dob)
+            customer.dob = validate_dob_and_age(dob, min_age=18)
 
         self.db.upsert_customer(customer)
         return customer
 
-    def delete_customer(self, customer_id: str) -> None:
+    def delete_customer(self, customer_id: str) -> Customer:
         customer = self.get_customer(customer_id)
-        accounts = self.account_map.by_customer(customer.customer_id)
+        accounts = self.account_directory.by_customer(customer.customer_id)
+        active_or_funded = [
+            acc for acc in accounts if (acc.status == "Active" and acc.balance > 0) or acc.balance > 0
+        ]
+        if active_or_funded:
+            nums = ", ".join(acc.account_number for acc in active_or_funded)
+            raise ValidationError(
+                f"Cannot delete customer '{customer.customer_id}': funded accounts exist ({nums}). "
+                "Withdraw or close accounts first."
+            )
+
         for acc in accounts:
-            if acc.status == "Active" and acc.balance > 0:
-                raise InvalidCustomerError(
-                    f"Cannot delete customer {customer.customer_id}: active account {acc.account_number} "
-                    f"has balance ₹{acc.balance:,.2f}."
-                )
-        for acc in accounts:
-            self.account_map.remove(acc.account_number)
+            self.account_directory.remove(acc.account_number)
             self.account_histories.pop(acc.account_number, None)
         self.db.delete_customer(customer.customer_id)
         del self.customers[customer.customer_id]
-
-    def close_account_verified(self, customer_name: str, account_number: str) -> Account:
-        account = self.get_account(account_number)
-        provided_name = " ".join(customer_name.strip().split()).lower()
-        if not provided_name or provided_name != account.customer_name.strip().lower():
-            raise InvalidCustomerError(
-                f"Verification failed: Account {account.account_number} does not belong to '{customer_name}'."
-            )
-        if account.balance > 0:
-            raise InsufficientBalanceError(
-                f"Cannot close account {account.account_number} with remaining balance ₹{account.balance:,.2f}. "
-                "Withdraw or transfer the balance to ₹0.00 first."
-            )
-        self.db.delete_account(account.account_number)
-        self.account_map.remove(account.account_number)
-        self.account_histories.pop(account.account_number, None)
-        return account
+        return customer
 
     def delete_customer_verified(self, customer_name: str, account_number: str) -> Customer:
+        """Delete a customer only after verifying holder name + owned account number."""
         account = self.get_account(account_number)
-        provided_name = " ".join(customer_name.strip().split()).lower()
+        provided_name = " ".join((customer_name or "").strip().split()).lower()
         if not provided_name or provided_name != account.customer_name.strip().lower():
             raise InvalidCustomerError(
                 f"Verification failed: Account {account.account_number} belongs to '{account.customer_name}', "
                 f"not '{customer_name}'."
             )
-        customer = self.get_customer(account.customer_id)
-        accounts = self.account_map.by_customer(customer.customer_id)
-        for acc in accounts:
-            if acc.status == "Active" and acc.balance > 0:
-                raise InvalidCustomerError(
-                    f"Cannot delete customer '{customer.name}': account {acc.account_number} ({acc.account_type}) "
-                    f"still holds ₹{acc.balance:,.2f}. Withdraw or close accounts first."
-                )
-        for acc in accounts:
-            self.account_map.remove(acc.account_number)
-            self.account_histories.pop(acc.account_number, None)
-        self.db.delete_customer(customer.customer_id)
-        del self.customers[customer.customer_id]
-        return customer
+        return self.delete_customer(account.customer_id)
 
-    # --- Step 2 & 3: FD / Mutual Fund Creation Funded by Transfer from Savings/Current ---
-
+    # ------------------------------------------------------------------
+    # Account Management (Savings, Current, FD, MutualFund)
+    # ------------------------------------------------------------------
     def _find_funded_funding_account(
         self,
         customer_id: str,
         required_amount: float,
         funding_account_number: Optional[str] = None,
     ) -> Account:
-        """Verify customer has a Savings or Current account with enough available funds above min_balance."""
         cust_accounts = [
-            a for a in self.account_map.by_customer(customer_id)
+            a
+            for a in self.account_directory.by_customer(customer_id)
             if a.account_type in ("Savings", "Current") and a.status == "Active"
         ]
         if not cust_accounts:
             raise InsufficientBalanceError(
-                "Customer must have an active Savings or Current account before creating an FD or Mutual Fund."
+                "Customer must have an active Savings or Current account before booking an FD or Mutual Fund."
             )
 
         if funding_account_number:
-            src = self.get_account(funding_account_number)
-            src = validate_active_account(src, "Funding account")
+            src = validate_active_account(self.get_account(funding_account_number), "Funding account")
             if src.customer_id != customer_id:
                 raise InvalidAccountError("Selected funding account does not belong to this customer.")
             if src.account_type not in ("Savings", "Current"):
-                raise InvalidAccountError("FD or Mutual Fund can only be funded from a Savings or Current account.")
+                raise InvalidAccountError("FD or Mutual Fund can only be funded from Savings or Current.")
             avail = round(src.balance - src.min_balance, 2)
             if avail < required_amount:
                 raise InsufficientBalanceError(
                     f"Insufficient funds in {src.account_type} A/C {src.account_number}: "
-                    f"available above min balance is ₹{avail:,.2f}, required ₹{required_amount:,.2f}. "
-                    "Please deposit money into Savings or Current account first."
+                    f"available above min balance is {avail:,.2f}, required {required_amount:,.2f}."
                 )
             return src
 
         for acc in cust_accounts:
-            avail = round(acc.balance - acc.min_balance, 2)
-            if avail >= required_amount:
+            if round(acc.balance - acc.min_balance, 2) >= required_amount:
                 return acc
 
         total_avail = sum(max(0.0, round(a.balance - a.min_balance, 2)) for a in cust_accounts)
         raise InsufficientBalanceError(
-            f"Customer's Savings/Current balance has ₹{total_avail:,.2f} available above minimum balance, "
-            f"but ₹{required_amount:,.2f} is required. Deposit money into Savings or Current account first."
+            f"Customer's Savings/Current available balance is {total_avail:,.2f}, "
+            f"but {required_amount:,.2f} is required. Deposit funds first."
         )
 
     def create_account(
         self,
         customer_id: str,
         account_type: str,
-        initial_deposit: float,
+        initial_deposit: Any = 0.0,
         tenure_months: int = 0,
         scheme_name: str = "",
         branch_code: Optional[str] = None,
         funding_account_number: Optional[str] = None,
     ) -> Account:
-        """Create an additional Savings/Current account, OR create an FD/MutualFund funded by transfer
-        from the customer's funded Savings or Current account.
-        """
+        """Open Savings/Current account, or book FD/MutualFund funded by transfer."""
         customer = self.get_customer(customer_id)
         valid_type = validate_account_type(account_type)
-        amount = validate_amount(initial_deposit)
+        allow_zero = valid_type == "Current"
+        amount = validate_amount(initial_deposit, allow_zero=allow_zero)
         chosen_branch = validate_branch_code(branch_code) if branch_code else customer.branch_code
 
         tenure = int(tenure_months or 0)
@@ -360,8 +416,8 @@ class BankingService:
             scheme_name=scheme_name or "",
         )
         if amount < temp_acc.min_balance:
-            raise InsufficientBalanceError(
-                f"Amount (₹{amount:,.2f}) must meet {valid_type} minimum balance (₹{temp_acc.min_balance:,.2f})."
+            raise MinimumBalanceViolationError(
+                f"Amount ({amount:,.2f}) must meet {valid_type} minimum balance ({temp_acc.min_balance:,.2f})."
             )
 
         funding_acc: Optional[Account] = None
@@ -372,10 +428,7 @@ class BankingService:
                 funding_account_number=funding_account_number,
             )
 
-        acc_num = generate_branch_account_number(chosen_branch, valid_type)
-        while self.account_map.exists(acc_num):
-            acc_num = generate_branch_account_number(chosen_branch, valid_type)
-
+        acc_num = self._new_unique_account_number(chosen_branch, valid_type)
         account = Account(
             account_number=acc_num,
             customer_id=customer.customer_id,
@@ -387,25 +440,25 @@ class BankingService:
             tenure_months=tenure,
             scheme_name=scheme_name or "",
         )
+
         self.db.upsert_account(account)
-        self.account_map.add_or_update(account)
+        self.account_directory.add(account)
         self.account_histories[acc_num] = TransactionLinkedList()
 
         if funding_acc is not None:
-            # Transfer funds from Savings/Current into the newly created FD or MutualFund account
             funding_acc.balance = round(funding_acc.balance - amount, 2)
             funding_acc.recalculate_returns()
             self.db.upsert_account(funding_acc)
-            self.account_map.add_or_update(funding_acc)
+            self.account_directory.add(funding_acc)
 
             label = "FD Booking Transfer" if valid_type == "FD" else "Mutual Fund Investment Transfer"
             desc = (
-                f"FD booked ({account.tenure_months}m @ {account.interest_rate}% | Maturity ₹{account.maturity_amount:,.2f})"
+                f"FD booked ({account.tenure_months}m @ {account.interest_rate}% | Maturity {account.maturity_amount:,.2f})"
                 if valid_type == "FD"
-                else f"Mutual Fund ({account.scheme_name} | Est. Gain ₹{account.interest_earned:,.2f})"
+                else f"Mutual Fund ({account.scheme_name} | Est. Gain {account.interest_earned:,.2f})"
             )
             transfer_tx = Transaction(
-                reference_id=self._new_unique_ref(),
+                reference_id=self.generate_reference_id(),
                 timestamp=datetime.now().isoformat(timespec="seconds"),
                 tx_type="Transfer",
                 channel=label,
@@ -418,9 +471,9 @@ class BankingService:
                 description=desc,
             )
             self._record_transaction(transfer_tx)
-        else:
+        elif amount > 0:
             opening_tx = Transaction(
-                reference_id=self._new_unique_ref(),
+                reference_id=self.generate_reference_id(),
                 timestamp=datetime.now().isoformat(timespec="seconds"),
                 tx_type="Deposit",
                 channel="Branch Opening",
@@ -436,93 +489,178 @@ class BankingService:
 
         return account
 
-    def get_account(self, account_number: str) -> Account:
-        cleaned = validate_account_number_format(account_number)
-        account = self.account_map.get(cleaned)
-        if account is None:
-            raise InvalidAccountError(f"Account '{cleaned}' not found.")
-        return account
+    def open_account(
+        self,
+        customer_id: str,
+        account_type: str,
+        initial_deposit: Any = 0.0,
+        tenure_months: int = 0,
+        scheme_name: str = "",
+        branch_code: Optional[str] = None,
+        funding_account_number: Optional[str] = None,
+    ) -> Account:
+        """Alias for create_account()."""
+        return self.create_account(
+            customer_id=customer_id,
+            account_type=account_type,
+            initial_deposit=initial_deposit,
+            tenure_months=tenure_months,
+            scheme_name=scheme_name,
+            branch_code=branch_code,
+            funding_account_number=funding_account_number,
+        )
+
+    def get_account(self, account_number: str, require_active: bool = False) -> Account:
+        return validate_account_exists(
+            account_number,
+            self.account_directory.as_dict(),
+            require_active=require_active,
+        )
 
     def search_accounts(self, query: str) -> List[Account]:
-        q = query.strip().lower()
+        q = (query or "").strip().lower()
         if not q:
             return self.list_accounts()
-        results: List[Account] = []
-        for acc in self.account_map.all_accounts():
-            if (
-                q in acc.account_number.lower()
-                or q in acc.customer_name.lower()
-                or q in acc.customer_id.lower()
-            ):
-                results.append(acc)
-        return results
+        return [
+            acc
+            for acc in self.account_directory.all_accounts()
+            if q in acc.account_number.lower()
+            or q in acc.customer_name.lower()
+            or q in acc.customer_id.lower()
+        ]
+
+    def get_customer_accounts(self, customer_id: str) -> List[Account]:
+        customer = self.get_customer(customer_id)
+        return self.account_directory.by_customer(customer.customer_id)
 
     def list_accounts(self) -> List[Account]:
-        return self.account_map.all_accounts()
+        return sorted(self.account_directory.all_accounts(), key=lambda a: a.account_number)
 
-    # --- Transactions ---
+    def update_account_status(self, account_number: str, new_status: str) -> Account:
+        account = self.get_account(account_number, require_active=False)
+        cleaned = (new_status or "").strip().title()
+        if cleaned not in {"Active", "Frozen", "Closed"}:
+            raise ValidationError("Account status must be 'Active', 'Frozen', or 'Closed'.")
+        if cleaned == "Closed" and account.balance > 0:
+            raise ValidationError(
+                f"Cannot close account '{account.account_number}' while balance is {account.balance:,.2f}."
+            )
+        account.status = cleaned
+        self.db.upsert_account(account)
+        return account
 
-    def _new_unique_ref(self, custom_ref: Optional[str] = None) -> str:
-        if custom_ref:
-            ref = validate_reference_id(custom_ref, self._reference_ids)
-        else:
-            ref = generate_reference_id()
-            while ref in self._reference_ids:
-                ref = generate_reference_id()
-        return ref
+    def close_account_verified(self, customer_name: str, account_number: str) -> Account:
+        account = self.get_account(account_number)
+        provided_name = " ".join((customer_name or "").strip().split()).lower()
+        if not provided_name or provided_name != account.customer_name.strip().lower():
+            raise InvalidCustomerError(
+                f"Verification failed: Account {account.account_number} does not belong to '{customer_name}'."
+            )
+        if account.balance > 0:
+            raise InsufficientBalanceError(
+                f"Cannot close account {account.account_number} with remaining balance {account.balance:,.2f}."
+            )
+        self.db.delete_account(account.account_number)
+        self.account_directory.remove(account.account_number)
+        self.account_histories.pop(account.account_number, None)
+        return account
 
+    def balance_enquiry(self, account_number: str) -> Dict[str, Any]:
+        account = self.get_account(account_number, require_active=False)
+        customer = self.customers.get(account.customer_id)
+        history_len = len(self.account_histories.get(account.account_number, []))
+        return {
+            "account_number": account.account_number,
+            "customer_id": account.customer_id,
+            "customer_name": customer.name if customer else account.customer_name,
+            "account_type": account.account_type,
+            "branch_code": account.branch_code,
+            "ifsc_code": account.ifsc_code,
+            "balance": account.balance,
+            "status": account.status,
+            "date_opened": account.date_opened,
+            "atm_card_number": account.atm_card_number,
+            "cheque_range": f"{account.cheque_start_no}-{account.cheque_end_no}" if account.cheque_start_no else "-",
+            "transaction_count": history_len,
+        }
+
+    # ------------------------------------------------------------------
+    # Transaction Execution, FIFO Queue, LIFO Stack Undo, Linked History
+    # ------------------------------------------------------------------
     def _record_transaction(self, tx: Transaction) -> None:
         self.db.insert_transaction(tx)
         self.transactions.append(tx)
-        self._reference_ids.add(tx.reference_id)
-        self.recent_stack.push(tx)
+        self.reference_ids.add(tx.reference_id)
         for acc_num in (tx.source_account, tx.destination_account):
             if acc_num:
                 self.account_histories.setdefault(acc_num, TransactionLinkedList()).append(tx)
+        if tx.status in {"Success", "Flagged"}:
+            self.recent_stack.push(tx)
+
+    def _record_failed_attempt(
+        self,
+        tx_type: str,
+        amount: float,
+        source_account: Optional[str],
+        destination_account: Optional[str],
+        reason: str,
+        reference_id: Optional[str] = None,
+    ) -> None:
+        ref = reference_id or self.generate_reference_id()
+        if ref in self.reference_ids:
+            ref = self.generate_reference_id()
+        failed_tx = Transaction(
+            reference_id=ref,
+            timestamp=datetime.now().isoformat(timespec="seconds"),
+            tx_type=tx_type,
+            amount=amount,
+            source_account=source_account,
+            destination_account=destination_account,
+            status="Failed",
+            description=f"Failed: {reason}",
+        )
+        self._record_transaction(failed_tx)
+
+    def _check_debit_eligibility(self, account: Account, amount: float) -> None:
+        if account.balance < amount:
+            raise InsufficientBalanceError(
+                f"Insufficient balance in '{account.account_number}'. "
+                f"Available: {account.balance:,.2f}, Requested: {amount:,.2f}."
+            )
+        remaining = round(account.balance - amount, 2)
+        if remaining < account.min_balance:
+            raise MinimumBalanceViolationError(
+                f"{account.account_type} account '{account.account_number}' must retain a minimum balance of "
+                f"{account.min_balance:,.2f}. Remaining would be {remaining:,.2f}."
+            )
 
     def deposit(
         self,
         account_number: str,
-        amount_input,
-        description: str = "Cash / NEFT deposit",
+        amount: Any,
+        reference_id: Optional[str] = None,
+        description: str = "",
         channel: str = "Branch Cash",
         custom_ref: Optional[str] = None,
         timestamp: Optional[str] = None,
     ) -> Transaction:
-        account = validate_active_account(self.get_account(account_number), "Destination account")
-        amount = validate_amount(amount_input)
-        ref_id = self._new_unique_ref(custom_ref)
-        ts = timestamp or datetime.now().isoformat(timespec="seconds")
-
-        tx = Transaction(
-            reference_id=ref_id,
-            timestamp=ts,
+        self.enqueue_transaction(
             tx_type="Deposit",
-            channel=channel,
             amount=amount,
-            source_account=None,
-            destination_account=account.account_number,
-            account_holder_name=account.customer_name,
-            status="Success",
+            destination_account=account_number,
+            reference_id=reference_id or custom_ref,
             description=description,
+            channel=channel,
+            timestamp=timestamp,
         )
-        reasons = self.fraud_detector.evaluate_transaction(tx, self.transactions)
-        if reasons:
-            tx.status = "Flagged"
-            tx.flag_reasons = reasons
+        return self.process_pending_queue()[-1]
 
-        account.balance = round(account.balance + amount, 2)
-        account.recalculate_returns()
-        self.db.upsert_account(account)
-        self.account_map.add_or_update(account)
-        self._record_transaction(tx)
-        return tx
-
-    def withdraw(
+    def withdrawal(
         self,
         account_number: str,
-        amount_input,
-        description: str = "Account withdrawal",
+        amount: Any,
+        reference_id: Optional[str] = None,
+        description: str = "",
         channel: str = "Branch Slip",
         atm_card_number: str = "",
         atm_pin: str = "",
@@ -530,169 +668,280 @@ class BankingService:
         custom_ref: Optional[str] = None,
         timestamp: Optional[str] = None,
     ) -> Transaction:
-        account = validate_active_account(self.get_account(account_number), "Source account")
-        if account.account_type in ("FD", "MutualFund"):
-            raise InvalidAccountError(f"Direct cash withdrawal is not allowed on {account.account_type} accounts.")
-
-        amount = validate_amount(amount_input)
-        norm_channel = channel.strip() or "Branch Slip"
-        instrument = ""
-        used_cheque: Optional[int] = None
-
-        if norm_channel.lower() in ("atm", "atm card"):
-            norm_channel = "ATM Card"
-            instrument = validate_atm_withdrawal(account, atm_card_number, atm_pin)
-            if amount > 40000:
-                raise InvalidAmountError("ATM single-withdrawal limit is ₹40,000.00.")
-        elif norm_channel.lower() in ("cheque", "cheque book"):
-            norm_channel = "Cheque"
-            used_cheque = validate_cheque_withdrawal(account, cheque_number)
-            instrument = f"CHQ#{used_cheque}"
-        else:
-            norm_channel = "Branch Slip"
-            instrument = "SLIP"
-
-        resulting_balance = round(account.balance - amount, 2)
-        if resulting_balance < account.min_balance:
-            raise InsufficientBalanceError(
-                f"Withdrawal of ₹{amount:,.2f} would bring balance to ₹{resulting_balance:,.2f}, "
-                f"below {account.account_type} minimum balance of ₹{account.min_balance:,.2f}."
-            )
-
-        ref_id = self._new_unique_ref(custom_ref)
-        ts = timestamp or datetime.now().isoformat(timespec="seconds")
-
-        tx = Transaction(
-            reference_id=ref_id,
-            timestamp=ts,
+        self.enqueue_transaction(
             tx_type="Withdrawal",
-            channel=norm_channel,
-            instrument_number=instrument,
             amount=amount,
-            source_account=account.account_number,
-            destination_account=None,
-            account_holder_name=account.customer_name,
-            status="Success",
+            source_account=account_number,
+            reference_id=reference_id or custom_ref,
             description=description,
+            channel=channel,
+            atm_card_number=atm_card_number,
+            atm_pin=atm_pin,
+            cheque_number=cheque_number,
+            timestamp=timestamp,
         )
-        reasons = self.fraud_detector.evaluate_transaction(tx, self.transactions)
-        if reasons:
-            tx.status = "Flagged"
-            tx.flag_reasons = reasons
+        return self.process_pending_queue()[-1]
 
-        account.balance = resulting_balance
-        if used_cheque is not None:
-            account.used_cheques.append(used_cheque)
-        account.recalculate_returns()
-        self.db.upsert_account(account)
-        self.account_map.add_or_update(account)
-        self._record_transaction(tx)
-        return tx
+    def withdraw(self, account_number: str, amount_input: Any, **kwargs: Any) -> Transaction:
+        """Alias for withdrawal() used by web_server.py."""
+        return self.withdrawal(account_number, amount_input, **kwargs)
 
     def transfer(
         self,
-        source_account_number: str,
-        destination_account_number: str,
-        amount_input,
-        description: str = "Fund transfer",
+        source_account: str,
+        destination_account: str,
+        amount: Any,
+        reference_id: Optional[str] = None,
+        description: str = "",
         channel: str = "IMPS / NEFT",
         custom_ref: Optional[str] = None,
         timestamp: Optional[str] = None,
     ) -> Transaction:
-        source = validate_active_account(self.get_account(source_account_number), "Source account")
-        dest = validate_active_account(self.get_account(destination_account_number), "Destination account")
-        if source.account_number == dest.account_number:
-            raise InvalidAccountError("Source and destination accounts must be different.")
-        if source.account_type in ("FD", "MutualFund"):
-            raise InvalidAccountError(f"Direct outward transfer is not allowed from a {source.account_type} account.")
-
-        amount = validate_amount(amount_input)
-        resulting_source_bal = round(source.balance - amount, 2)
-        if resulting_source_bal < source.min_balance:
-            raise InsufficientBalanceError(
-                f"Transfer of ₹{amount:,.2f} would leave ₹{resulting_source_bal:,.2f}, "
-                f"below {source.account_type} minimum balance of ₹{source.min_balance:,.2f}."
-            )
-
-        ref_id = self._new_unique_ref(custom_ref)
-        ts = timestamp or datetime.now().isoformat(timespec="seconds")
-
-        tx = Transaction(
-            reference_id=ref_id,
-            timestamp=ts,
+        self.enqueue_transaction(
             tx_type="Transfer",
-            channel=channel,
             amount=amount,
-            source_account=source.account_number,
-            destination_account=dest.account_number,
-            account_holder_name=f"{source.customer_name} -> {dest.customer_name}",
-            status="Success",
+            source_account=source_account,
+            destination_account=destination_account,
+            reference_id=reference_id or custom_ref,
             description=description,
+            channel=channel,
+            timestamp=timestamp,
         )
-        reasons = self.fraud_detector.evaluate_transaction(tx, self.transactions)
-        if reasons:
-            tx.status = "Flagged"
-            tx.flag_reasons = reasons
+        return self.process_pending_queue()[-1]
 
-        source.balance = resulting_source_bal
-        dest.balance = round(dest.balance + amount, 2)
-        source.recalculate_returns()
-        dest.recalculate_returns()
-        self.db.upsert_account(source)
-        self.db.upsert_account(dest)
-        self.account_map.add_or_update(source)
-        self.account_map.add_or_update(dest)
-        self._record_transaction(tx)
-        return tx
+    def enqueue_transaction(
+        self,
+        tx_type: str,
+        amount: Any,
+        source_account: Optional[str] = None,
+        destination_account: Optional[str] = None,
+        reference_id: Optional[str] = None,
+        description: str = "",
+        channel: str = "Branch Cash",
+        atm_card_number: str = "",
+        atm_pin: str = "",
+        cheque_number: str = "",
+        timestamp: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        clean_type = (tx_type or "").strip().title()
+        if clean_type not in {"Deposit", "Withdrawal", "Transfer"}:
+            raise ValidationError("Transaction type must be Deposit, Withdrawal, or Transfer.")
 
-    def balance_enquiry(self, account_number: str) -> Account:
-        return self.get_account(account_number)
+        clean_amount = validate_amount(amount)
+        clean_ref = self.generate_reference_id(reference_id)
+        queued_refs = {item["reference_id"] for item in self.pending_queue.list_pending()}
+        if clean_ref in queued_refs:
+            clean_ref = self.generate_reference_id()
 
-    def enqueue_pending_transaction(self, request: Dict) -> int:
-        self.pending_queue.enqueue(request)
+        if clean_type == "Deposit":
+            dst_acct = self.get_account(destination_account or "", require_active=True)
+            src_num, dst_num = None, dst_acct.account_number
+        elif clean_type == "Withdrawal":
+            src_acct = self.get_account(source_account or "", require_active=True)
+            if src_acct.account_type in ("FD", "MutualFund"):
+                raise InvalidAccountError(f"Direct withdrawal is not allowed on {src_acct.account_type} accounts.")
+            src_num, dst_num = src_acct.account_number, None
+        else:
+            src_acct = self.get_account(source_account or "", require_active=True)
+            dst_acct = self.get_account(destination_account or "", require_active=True)
+            if src_acct.account_number == dst_acct.account_number:
+                raise InvalidAccountError("Source and destination accounts cannot be the same.")
+            if src_acct.account_type in ("FD", "MutualFund"):
+                raise InvalidAccountError(f"Direct outward transfer is not allowed from {src_acct.account_type}.")
+            src_num, dst_num = src_acct.account_number, dst_acct.account_number
+
+        payload = {
+            "tx_type": clean_type,
+            "amount": clean_amount,
+            "source_account": src_num,
+            "destination_account": dst_num,
+            "reference_id": clean_ref,
+            "description": (description or "").strip(),
+            "channel": channel,
+            "atm_card_number": atm_card_number,
+            "atm_pin": atm_pin,
+            "cheque_number": cheque_number,
+            "timestamp": timestamp,
+        }
+        self.pending_queue.enqueue(payload)
+        return payload
+
+    def enqueue_pending_transaction(self, request: Dict[str, Any]) -> int:
+        self.enqueue_transaction(
+            tx_type=request.get("tx_type", ""),
+            amount=request.get("amount", 0),
+            source_account=request.get("source_account"),
+            destination_account=request.get("destination_account"),
+            reference_id=request.get("reference_id"),
+            description=request.get("description", ""),
+            channel=request.get("channel", "Branch Cash"),
+            atm_card_number=request.get("atm_card_number", ""),
+            atm_pin=request.get("atm_pin", ""),
+            cheque_number=request.get("cheque_number", ""),
+        )
         return len(self.pending_queue)
 
     def process_next_pending_transaction(self) -> Optional[Transaction]:
         req = self.pending_queue.dequeue()
         if req is None:
             return None
-        tx_type = req.get("tx_type", "").capitalize()
+        return self._execute_request(req)
+
+    def process_pending_queue(self) -> List[Transaction]:
+        processed: List[Transaction] = []
+        while not self.pending_queue.is_empty():
+            req = self.pending_queue.dequeue()
+            if req is None:
+                break
+            processed.append(self._execute_request(req))
+        return processed
+
+    def _execute_request(self, req: Dict[str, Any]) -> Transaction:
+        tx_type = req["tx_type"]
+        amount = req["amount"]
+        src_num = req["source_account"]
+        dst_num = req["destination_account"]
+        ref_id = req["reference_id"]
+        desc = req["description"]
+        ts = req.get("timestamp") or datetime.now().isoformat(timespec="seconds")
+
         if tx_type == "Deposit":
-            return self.deposit(req["destination_account"], req["amount"], req.get("description", "Queued deposit"))
+            dst_acct = self.get_account(dst_num, require_active=True)
+            tx = Transaction(
+                reference_id=ref_id,
+                timestamp=ts,
+                tx_type="Deposit",
+                channel=req.get("channel") or "Branch Cash",
+                amount=amount,
+                source_account=None,
+                destination_account=dst_acct.account_number,
+                account_holder_name=dst_acct.customer_name,
+                status="Success",
+                description=desc or "Account Deposit",
+            )
+            reasons = self.fraud_detector.evaluate_transaction(tx, self.transactions)
+            if reasons:
+                tx.status = "Flagged"
+                tx.flag_reasons = reasons
+
+            dst_acct.balance = round(dst_acct.balance + amount, 2)
+            dst_acct.recalculate_returns()
+            self.db.upsert_account(dst_acct)
+            self.account_directory.add(dst_acct)
+            self._record_transaction(tx)
+            return tx
+
         if tx_type == "Withdrawal":
-            return self.withdraw(
-                req["source_account"],
-                req["amount"],
-                req.get("description", "Queued withdrawal"),
-                channel=req.get("channel", "Branch Slip"),
-                atm_card_number=req.get("atm_card_number", ""),
-                atm_pin=req.get("atm_pin", ""),
-                cheque_number=req.get("cheque_number", ""),
-            )
-        if tx_type == "Transfer":
-            return self.transfer(
-                req["source_account"],
-                req["destination_account"],
-                req["amount"],
-                req.get("description", "Queued transfer"),
-            )
-        raise InvalidAccountError(f"Unsupported queued transaction type: {tx_type}")
+            src_acct = self.get_account(src_num, require_active=True)
+            norm_channel = (req.get("channel") or "Branch Slip").strip()
+            instrument = "SLIP"
+            used_cheque: Optional[int] = None
 
-    def undo_last_transaction(self) -> Optional[Transaction]:
-        last_tx = self.recent_stack.pop()
-        if last_tx is None:
-            return None
+            if norm_channel.lower() in ("atm", "atm card"):
+                norm_channel = "ATM Card"
+                instrument = validate_atm_withdrawal(
+                    src_acct, req.get("atm_card_number", ""), req.get("atm_pin", "")
+                )
+                if amount > 40000:
+                    raise InvalidAmountError("ATM single-withdrawal limit is 40,000.00.")
+            elif norm_channel.lower() in ("cheque", "cheque book"):
+                norm_channel = "Cheque"
+                used_cheque = validate_cheque_withdrawal(src_acct, req.get("cheque_number", ""))
+                instrument = f"CHQ#{used_cheque}"
+            else:
+                norm_channel = "Branch Slip"
 
-        if last_tx.tx_type == "Deposit" and last_tx.destination_account:
-            dest = self.account_map.get(last_tx.destination_account)
-            if dest:
-                dest.balance = round(dest.balance - last_tx.amount, 2)
-                dest.recalculate_returns()
-                self.db.upsert_account(dest)
-                self.account_map.add_or_update(dest)
-        elif last_tx.tx_type == "Withdrawal" and last_tx.source_account:
-            src = self.account_map.get(last_tx.source_account)
-            if src:
+            try:
+                self._check_debit_eligibility(src_acct, amount)
+            except InsufficientBalanceError as exc:
+                self._record_failed_attempt(tx_type, amount, src_num, None, str(exc), ref_id)
+                raise
+
+            tx = Transaction(
+                reference_id=ref_id,
+                timestamp=ts,
+                tx_type="Withdrawal",
+                channel=norm_channel,
+                instrument_number=instrument,
+                amount=amount,
+                source_account=src_acct.account_number,
+                destination_account=None,
+                account_holder_name=src_acct.customer_name,
+                status="Success",
+                description=desc or "Account Withdrawal",
+            )
+            reasons = self.fraud_detector.evaluate_transaction(tx, self.transactions)
+            if reasons:
+                tx.status = "Flagged"
+                tx.flag_reasons = reasons
+
+            src_acct.balance = round(src_acct.balance - amount, 2)
+            if used_cheque is not None:
+                src_acct.used_cheques.append(used_cheque)
+            src_acct.recalculate_returns()
+            self.db.upsert_account(src_acct)
+            self.account_directory.add(src_acct)
+            self._record_transaction(tx)
+            return tx
+
+        # Transfer
+        src_acct = self.get_account(src_num, require_active=True)
+        dst_acct = self.get_account(dst_num, require_active=True)
+        try:
+            self._check_debit_eligibility(src_acct, amount)
+        except InsufficientBalanceError as exc:
+            self._record_failed_attempt(tx_type, amount, src_num, dst_num, str(exc), ref_id)
+            raise
+
+        tx = Transaction(
+            reference_id=ref_id,
+            timestamp=ts,
+            tx_type="Transfer",
+            channel=req.get("channel") or "IMPS / NEFT",
+            amount=amount,
+            source_account=src_acct.account_number,
+            destination_account=dst_acct.account_number,
+            account_holder_name=f"{src_acct.customer_name} -> {dst_acct.customer_name}",
+            status="Success",
+            description=desc or f"Transfer to {dst_acct.account_number}",
+        )
+        reasons = self.fraud_detector.evaluate_transaction(tx, self.transactions)
+        if reasons:
+            tx.status = "Flagged"
+            tx.flag_reasons = reasons
+
+        src_acct.balance = round(src_acct.balance - amount, 2)
+        dst_acct.balance = round(dst_acct.balance + amount, 2)
+        src_acct.recalculate_returns()
+        dst_acct.recalculate_returns()
+        self.db.upsert_account(src_acct)
+        self.db.upsert_account(dst_acct)
+        self.account_directory.add(src_acct)
+        self.account_directory.add(dst_acct)
+        self._record_transaction(tx)
+        return tx
+
+    def undo_last_transaction(self) -> Transaction:
+        """Pop the most recent completed transaction from the Stack and reverse its effect."""
+        while not self.recent_stack.is_empty():
+            last_tx = self.recent_stack.pop()
+            if last_tx is None or last_tx.status == "Reversed":
+                continue
+
+            if last_tx.tx_type == "Deposit":
+                dst = self.get_account(last_tx.destination_account or "", require_active=False)
+                if dst.balance < last_tx.amount:
+                    self.recent_stack.push(last_tx)
+                    raise InsufficientBalanceError(
+                        f"Cannot undo deposit '{last_tx.reference_id}': "
+                        f"current balance ({dst.balance:,.2f}) is lower than {last_tx.amount:,.2f}."
+                    )
+                dst.balance = round(dst.balance - last_tx.amount, 2)
+                dst.recalculate_returns()
+                self.db.upsert_account(dst)
+
+            elif last_tx.tx_type == "Withdrawal":
+                src = self.get_account(last_tx.source_account or "", require_active=False)
                 src.balance = round(src.balance + last_tx.amount, 2)
                 if last_tx.instrument_number.startswith("CHQ#"):
                     try:
@@ -703,33 +952,166 @@ class BankingService:
                         pass
                 src.recalculate_returns()
                 self.db.upsert_account(src)
-                self.account_map.add_or_update(src)
-        elif last_tx.tx_type == "Transfer" and last_tx.source_account and last_tx.destination_account:
-            src = self.account_map.get(last_tx.source_account)
-            dest = self.account_map.get(last_tx.destination_account)
-            if src:
+
+            elif last_tx.tx_type == "Transfer":
+                src = self.get_account(last_tx.source_account or "", require_active=False)
+                dst = self.get_account(last_tx.destination_account or "", require_active=False)
+                if dst.balance < last_tx.amount:
+                    self.recent_stack.push(last_tx)
+                    raise InsufficientBalanceError(
+                        f"Cannot undo transfer '{last_tx.reference_id}': "
+                        f"destination balance ({dst.balance:,.2f}) is lower than {last_tx.amount:,.2f}."
+                    )
+                dst.balance = round(dst.balance - last_tx.amount, 2)
                 src.balance = round(src.balance + last_tx.amount, 2)
                 src.recalculate_returns()
+                dst.recalculate_returns()
                 self.db.upsert_account(src)
-                self.account_map.add_or_update(src)
-            if dest:
-                dest.balance = round(dest.balance - last_tx.amount, 2)
-                dest.recalculate_returns()
-                self.db.upsert_account(dest)
-                self.account_map.add_or_update(dest)
+                self.db.upsert_account(dst)
 
-        self.db.delete_transaction(last_tx.reference_id)
-        self.transactions = [t for t in self.transactions if t.reference_id != last_tx.reference_id]
-        self._reference_ids.discard(last_tx.reference_id)
-        for acc_num in (last_tx.source_account, last_tx.destination_account):
-            if acc_num and acc_num in self.account_histories:
-                self.account_histories[acc_num].remove_by_reference(last_tx.reference_id)
+            last_tx.status = "Reversed"
+            last_tx.description = f"{last_tx.description} [Reversed]".strip()
+            self.db.upsert_transaction(last_tx)
+            return last_tx
 
-        return last_tx
+        raise TransactionUndoError("No completed transactions available on the stack to undo.")
+
+    def view_recent_stack(self, count: int = 10) -> List[Transaction]:
+        return self.recent_stack.view_recent(count)
 
     def get_account_history(self, account_number: str) -> List[Transaction]:
-        cleaned = validate_account_number_format(account_number)
-        if not self.account_map.exists(cleaned):
-            raise InvalidAccountError(f"Account '{cleaned}' does not exist.")
-        linked_list = self.account_histories.get(cleaned)
+        account = self.get_account(account_number, require_active=False)
+        linked_list = self.account_histories.get(account.account_number)
         return linked_list.to_list() if linked_list else []
+
+    def run_fraud_scan(self) -> List[Transaction]:
+        flagged = self.fraud_detector.scan_all_transactions(self.transactions)
+        for tx in flagged:
+            self.db.upsert_transaction(tx)
+        return flagged
+
+    # ------------------------------------------------------------------
+    # Sample Data Seeding (Works for both Local and Supabase)
+    # ------------------------------------------------------------------
+    def seed_sample_data(self) -> None:
+        """Populate 6 customers, 8 accounts (Savings/Current/FD/MF), and 85+ transactions."""
+        random.seed(42)
+
+        if self.db_mode == "local" and isinstance(self.db, LocalFileBankingDatabase):
+            for f in (self.db.customers_file, self.db.accounts_file, self.db.transactions_file):
+                if f.exists():
+                    f.unlink()
+
+        self.customers.clear()
+        self.account_directory = AccountDirectory()
+        self.account_map = self.account_directory
+        self.account_histories.clear()
+        self.transactions.clear()
+        self.reference_ids.clear()
+        self.recent_stack = TransactionStack()
+
+        sample_customers = [
+            Customer("CIF-1001A1", "Aarav Sharma", "9876543210", "aarav.sharma@example.com", "14 MG Road, Bengaluru", "1992-04-15", "0402"),
+            Customer("CIF-1002B2", "Priya Nair", "9823456781", "priya.nair@example.com", "22 Marine Drive, Kochi", "1995-09-10", "0118"),
+            Customer("CIF-1003C3", "Rohan Verma", "9811223344", "rohan.verma@example.com", "78 Park Street, Kolkata", "1988-11-23", "0205"),
+            Customer("CIF-1004D4", "Sneha Kulkarni", "9765432109", "sneha.k@example.com", "5 FC Road, Pune", "1997-01-30", "0310"),
+            Customer("CIF-1005E5", "Vikram Malhotra", "9900112233", "vikram.m@example.com", "31 Connaught Place, Delhi", "1985-07-04", "0512"),
+            Customer("CIF-1006F6", "Ananya Iyer", "9845098450", "ananya.iyer@example.com", "9 Adyar Main Rd, Chennai", "1994-12-12", "0310"),
+        ]
+        for c in sample_customers:
+            self.customers[c.customer_id] = c
+            self.db.upsert_customer(c)
+
+        sample_accounts = [
+            Account("04021000000001", "CIF-1001A1", "Savings", 42500.00, "2024-01-10", "Active", "Aarav Sharma", "0402"),
+            Account("04022000000002", "CIF-1001A1", "Current", 88000.00, "2024-02-01", "Active", "Aarav Sharma", "0402"),
+            Account("01181000000003", "CIF-1002B2", "Savings", 54000.00, "2024-03-12", "Active", "Priya Nair", "0118"),
+            Account("02052000000004", "CIF-1003C3", "Current", 120000.00, "2024-04-18", "Active", "Rohan Verma", "0205"),
+            Account("03101000000005", "CIF-1004D4", "Savings", 31500.00, "2024-06-05", "Active", "Sneha Kulkarni", "0310"),
+            Account("05122000000006", "CIF-1005E5", "Current", 95000.00, "2025-01-15", "Active", "Vikram Malhotra", "0512"),
+            Account("03103000000007", "CIF-1006F6", "FD", 75000.00, "2025-02-20", "Active", "Ananya Iyer", "0310", tenure_months=24),
+            Account("02054000000008", "CIF-1003C3", "MutualFund", 50000.00, "2025-05-09", "Active", "Rohan Verma", "0205", tenure_months=12, scheme_name="Nifty 50 Index Growth"),
+        ]
+        for a in sample_accounts:
+            self.account_directory.add(a)
+            self.account_histories[a.account_number] = TransactionLinkedList()
+            self.db.upsert_account(a)
+
+        transactional_nums = [a.account_number for a in sample_accounts[:6]]
+        generated_txs: List[Transaction] = []
+        base_dates = [
+            datetime(2024, 3, 15, 10, 0, 0),
+            datetime(2024, 7, 20, 14, 30, 0),
+            datetime(2024, 11, 5, 11, 15, 0),
+            datetime(2025, 2, 14, 9, 45, 0),
+            datetime(2025, 6, 18, 16, 20, 0),
+            datetime(2025, 10, 22, 13, 10, 0),
+            datetime(2026, 3, 10, 10, 30, 0),
+            datetime(2026, 7, 15, 15, 0, 0),
+            datetime(2026, 10, 28, 12, 0, 0),
+            datetime(2026, 11, 18, 11, 0, 0),
+            datetime(2026, 12, 1, 9, 30, 0),
+            datetime(2026, 12, 3, 14, 15, 0),
+            datetime(2026, 12, 5, 10, 45, 0),
+        ]
+
+        tx_counter = 1
+        for i in range(75):
+            base_dt = base_dates[i % len(base_dates)] + timedelta(
+                days=random.randint(0, 4),
+                hours=random.randint(0, 5),
+                minutes=random.randint(0, 55),
+            )
+            tx_type = random.choices(["Deposit", "Withdrawal", "Transfer"], weights=[0.38, 0.30, 0.32])[0]
+            amount = round(random.uniform(500, 9500), 2)
+            src = None
+            dst = None
+            channel = "Branch Cash"
+            if tx_type == "Deposit":
+                dst = random.choice(transactional_nums)
+                desc = random.choice(["Salary credit", "Cash deposit", "Client payment", "Refund credit"])
+            elif tx_type == "Withdrawal":
+                src = random.choice(transactional_nums)
+                channel = random.choice(["ATM Card", "Branch Slip"])
+                desc = random.choice(["ATM withdrawal", "Utility bill", "Branch cash withdrawal", "POS purchase"])
+            else:
+                src, dst = random.sample(transactional_nums, 2)
+                channel = "IMPS / NEFT"
+                desc = random.choice(["Rent transfer", "Family support", "Vendor settlement", "Invoice payment"])
+
+            ref = f"UTR{base_dt.strftime('%Y%m%d')}{tx_counter:04d}"
+            tx_counter += 1
+            generated_txs.append(
+                Transaction(
+                    reference_id=ref,
+                    timestamp=base_dt.isoformat(timespec="seconds"),
+                    tx_type=tx_type,
+                    channel=channel,
+                    amount=amount,
+                    source_account=src,
+                    destination_account=dst,
+                    status="Success",
+                    description=desc,
+                )
+            )
+
+        anomaly_specs = [
+            Transaction("UTR202612049001", "2026-12-04T11:10:00", "Transfer", 78500.00, "02052000000004", "05122000000006", "Success", "High-value wire transfer", channel="RTGS"),
+            Transaction("UTR202612059002", "2026-12-05T14:01:00", "Withdrawal", 2200.00, "04022000000002", None, "Success", "Quick ATM withdrawal 1", channel="ATM Card"),
+            Transaction("UTR202612059003", "2026-12-05T14:03:00", "Withdrawal", 2400.00, "04022000000002", None, "Success", "Quick ATM withdrawal 2", channel="ATM Card"),
+            Transaction("UTR202612059004", "2026-12-05T14:05:00", "Withdrawal", 2100.00, "04022000000002", None, "Success", "Quick ATM withdrawal 3", channel="ATM Card"),
+            Transaction("UTR202612059005", "2026-12-05T14:07:00", "Withdrawal", 2500.00, "04022000000002", None, "Success", "Quick ATM withdrawal 4", channel="ATM Card"),
+            Transaction("UTR202612059006", "2026-12-05T16:00:00", "Transfer", 12500.00, "05122000000006", "03101000000005", "Success", "Structured transfer 1", channel="IMPS / NEFT"),
+            Transaction("UTR202612059007", "2026-12-05T16:25:00", "Transfer", 12500.00, "05122000000006", "03101000000005", "Success", "Structured transfer 2", channel="IMPS / NEFT"),
+            Transaction("UTR202612059008", "2026-12-05T16:50:00", "Transfer", 12500.00, "05122000000006", "03101000000005", "Success", "Structured transfer 3", channel="IMPS / NEFT"),
+            Transaction("UTR202612069009", "2026-12-06T09:00:00", "Deposit", 40000.00, None, "01181000000003", "Success", "Large cash deposit", channel="Branch Cash"),
+            Transaction("UTR202612069010", "2026-12-06T09:15:00", "Withdrawal", 35000.00, "01181000000003", None, "Success", "Immediate cash withdrawal", channel="Branch Slip"),
+        ]
+        generated_txs.extend(anomaly_specs)
+
+        generated_txs.sort(key=lambda t: t.timestamp)
+        self.fraud_detector.scan_all_transactions(generated_txs)
+
+        for tx in generated_txs:
+            self._index_loaded_transaction(tx)
+            self.db.upsert_transaction(tx)

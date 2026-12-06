@@ -1,5 +1,5 @@
 -- Run this complete script inside Supabase Dashboard -> SQL Editor
--- Creates or upgrades `customers`, `accounts`, and `transactions` with all required columns.
+-- Creates or upgrades `customers`, `accounts`, and `transactions` for the Banking System.
 
 CREATE TABLE IF NOT EXISTS public.customers (
     customer_id TEXT PRIMARY KEY,
@@ -15,15 +15,16 @@ CREATE TABLE IF NOT EXISTS public.customers (
 
 ALTER TABLE public.customers ADD COLUMN IF NOT EXISTS branch_code TEXT NOT NULL DEFAULT '0402';
 ALTER TABLE public.customers ADD COLUMN IF NOT EXISTS kyc_status TEXT NOT NULL DEFAULT 'Verified';
+ALTER TABLE public.customers ADD COLUMN IF NOT EXISTS created_at TEXT NOT NULL DEFAULT '';
 
 CREATE TABLE IF NOT EXISTS public.accounts (
     account_number TEXT PRIMARY KEY,
     customer_id TEXT NOT NULL REFERENCES public.customers(customer_id) ON DELETE CASCADE,
-    customer_name TEXT NOT NULL,
+    customer_name TEXT NOT NULL DEFAULT '',
     branch_code TEXT NOT NULL DEFAULT '0402',
     ifsc_code TEXT NOT NULL DEFAULT 'FINC0000402',
     account_type TEXT NOT NULL,
-    balance DOUBLE PRECISION NOT NULL,
+    balance DOUBLE PRECISION NOT NULL DEFAULT 0.0,
     date_opened TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'Active',
     min_balance DOUBLE PRECISION NOT NULL DEFAULT 0.0,
@@ -44,6 +45,7 @@ CREATE TABLE IF NOT EXISTS public.accounts (
 ALTER TABLE public.accounts ADD COLUMN IF NOT EXISTS customer_name TEXT NOT NULL DEFAULT '';
 ALTER TABLE public.accounts ADD COLUMN IF NOT EXISTS branch_code TEXT NOT NULL DEFAULT '0402';
 ALTER TABLE public.accounts ADD COLUMN IF NOT EXISTS ifsc_code TEXT NOT NULL DEFAULT 'FINC0000402';
+ALTER TABLE public.accounts ADD COLUMN IF NOT EXISTS min_balance DOUBLE PRECISION NOT NULL DEFAULT 0.0;
 ALTER TABLE public.accounts ADD COLUMN IF NOT EXISTS interest_rate DOUBLE PRECISION NOT NULL DEFAULT 0.0;
 ALTER TABLE public.accounts ADD COLUMN IF NOT EXISTS tenure_months INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE public.accounts ADD COLUMN IF NOT EXISTS maturity_amount DOUBLE PRECISION NOT NULL DEFAULT 0.0;
@@ -75,6 +77,7 @@ CREATE TABLE IF NOT EXISTS public.transactions (
 ALTER TABLE public.transactions ADD COLUMN IF NOT EXISTS channel TEXT NOT NULL DEFAULT 'Branch Cash';
 ALTER TABLE public.transactions ADD COLUMN IF NOT EXISTS instrument_number TEXT NOT NULL DEFAULT '';
 ALTER TABLE public.transactions ADD COLUMN IF NOT EXISTS account_holder_name TEXT NOT NULL DEFAULT '';
+ALTER TABLE public.transactions ADD COLUMN IF NOT EXISTS flag_reasons JSONB NOT NULL DEFAULT '[]'::jsonb;
 
 CREATE INDEX IF NOT EXISTS idx_accounts_customer_id ON public.accounts(customer_id);
 CREATE INDEX IF NOT EXISTS idx_accounts_customer_name ON public.accounts(customer_name);

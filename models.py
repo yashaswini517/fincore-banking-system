@@ -1,9 +1,10 @@
-"""Realistic Core Banking Models: Customer, Branch-Prefixed Account (with ATM & Cheque Book), and Transaction."""
+"""Unified core banking models: Customer, Branch-Prefixed Account (Savings/Current/FD/MF), and Transaction."""
 
-from dataclasses import dataclass, field, asdict
-from datetime import datetime, timedelta
-from typing import Dict, List, Optional, Tuple
+import json
 import uuid
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timedelta
+from typing import Any, Dict, List, Optional, Tuple
 
 
 BRANCH_DIRECTORY: Dict[str, Dict[str, str]] = {
@@ -21,6 +22,14 @@ PRODUCT_TYPE_CODES: Dict[str, str] = {
     "MutualFund": "40",
 }
 
+FD_RATE_BY_TENURE: Dict[int, float] = {
+    6: 6.50,
+    12: 7.10,
+    24: 7.25,
+    36: 7.40,
+    60: 7.50,
+}
+
 
 def generate_customer_id() -> str:
     """Generate a unique CIF / Customer ID such as CIF-8F3A12."""
@@ -28,10 +37,7 @@ def generate_customer_id() -> str:
 
 
 def generate_branch_account_number(branch_code: str, account_type: str) -> str:
-    """Generate a realistic 14-digit Indian bank account number:
-    [4-digit Branch Code] + [2-digit Product Code] + [8-digit Unique Serial]
-    Example: 0402 10 48291044 -> 04021048291044
-    """
+    """Generate a 14-digit branch-prefixed bank account number: [4-branch][2-product][8-serial]."""
     b_code = branch_code if branch_code in BRANCH_DIRECTORY else "0402"
     p_code = PRODUCT_TYPE_CODES.get(account_type, "10")
     serial = int(uuid.uuid4().hex[:8], 16) % 100_000_000
@@ -39,7 +45,7 @@ def generate_branch_account_number(branch_code: str, account_type: str) -> str:
 
 
 def generate_atm_card_details() -> Tuple[str, str]:
-    """Generate a 16-digit RuPay/Visa debit card number (starting 4591) and 4-digit PIN."""
+    """Generate a 16-digit debit card number (starting 4591) and 4-digit PIN."""
     part1 = (int(uuid.uuid4().hex[:6], 16) % 9000) + 1000
     part2 = (int(uuid.uuid4().hex[6:12], 16) % 9000) + 1000
     part3 = (int(uuid.uuid4().hex[12:18], 16) % 9000) + 1000
@@ -50,7 +56,7 @@ def generate_atm_card_details() -> Tuple[str, str]:
 
 def generate_cheque_book(branch_code: str) -> Tuple[str, int, int]:
     """Generate a 25-leaf cheque book range for Savings/Current accounts."""
-    start_no = ((int(uuid.uuid4().hex[:6], 16) % 800) + 100) * 1000 + 1  # e.g., 245001
+    start_no = ((int(uuid.uuid4().hex[:6], 16) % 800) + 100) * 1000 + 1
     end_no = start_no + 24
     return f"CHQ-{branch_code}", start_no, end_no
 
@@ -69,16 +75,13 @@ def calculate_returns(
     tenure_months: int = 12,
     date_opened: Optional[str] = None,
 ) -> Tuple[float, float, str]:
-    """Calculate realistic interest earned, maturity/projected value, and maturity date.
-
-    - FD: Quarterly compounding A = P * (1 + r/4)^(4*t)
-    - Savings: Annual simple/quarterly payout estimate over 12 months
-    - MutualFund: Compounded annual growth (CAGR) over 12 months (or selected horizon)
-    - Current: 0% interest
-    """
+    """Calculate projected interest/gain, maturity value, and maturity date."""
     p = float(principal)
     r = float(interest_rate) / 100.0
-    base_dt = datetime.strptime(date_opened, "%Y-%m-%d") if date_opened else datetime.now()
+    try:
+        base_dt = datetime.strptime(date_opened[:10], "%Y-%m-%d") if date_opened else datetime.now()
+    except ValueError:
+        base_dt = datetime.now()
 
     if account_type == "FD":
         months = tenure_months if tenure_months > 0 else 12
@@ -89,7 +92,6 @@ def calculate_returns(
         return round(interest, 2), round(maturity, 2), mat_date
 
     if account_type == "Savings":
-        # 1-year estimated interest with quarterly compounding
         maturity = p * ((1.0 + r / 4.0) ** 4.0)
         interest = maturity - p
         mat_date = (base_dt + timedelta(days=365)).strftime("%Y-%m-%d")
@@ -108,23 +110,23 @@ def calculate_returns(
 
 @dataclass
 class Customer:
-    """Represents a bank customer profile."""
+    """Represents a bank customer KYC profile."""
 
     customer_id: str
     name: str
     phone: str
     email: str
     address: str
-    dob: str  # YYYY-MM-DD
+    dob: str  # Format: YYYY-MM-DD
     branch_code: str = "0402"
     kyc_status: str = "Verified"
     created_at: str = field(default_factory=lambda: datetime.now().isoformat(timespec="seconds"))
 
-    def to_dict(self) -> Dict:
+    def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
 
     @classmethod
-    def from_dict(cls, data: Dict) -> "Customer":
+    def from_dict(cls, data: Dict[str, Any]) -> "Customer":
         return cls(
             customer_id=str(data["customer_id"]),
             name=str(data["name"]),
@@ -132,25 +134,25 @@ class Customer:
             email=str(data["email"]),
             address=str(data["address"]),
             dob=str(data["dob"]),
-            branch_code=str(data.get("branch_code", "0402")),
-            kyc_status=str(data.get("kyc_status", "Verified")),
-            created_at=str(data.get("created_at", datetime.now().isoformat(timespec="seconds"))),
+            branch_code=str(data.get("branch_code", "0402") or "0402"),
+            kyc_status=str(data.get("kyc_status", "Verified") or "Verified"),
+            created_at=str(data.get("created_at") or datetime.now().isoformat(timespec="seconds")),
         )
 
 
 @dataclass
 class Account:
-    """Represents a Branch-Prefixed Savings, Current, FD, or Mutual Fund account with ATM & Cheque instruments."""
+    """Represents a Savings, Current, FD, or MutualFund account with ATM & Cheque instruments."""
 
     account_number: str
     customer_id: str
-    customer_name: str
     account_type: str  # "Savings", "Current", "FD", "MutualFund"
     balance: float
-    branch_code: str = "0402"
-    ifsc_code: str = "FINC0000402"
     date_opened: str = field(default_factory=lambda: datetime.now().strftime("%Y-%m-%d"))
     status: str = "Active"
+    customer_name: str = "Unknown"
+    branch_code: str = "0402"
+    ifsc_code: str = "FINC0000402"
     min_balance: float = 0.0
     interest_rate: float = 0.0
     tenure_months: int = 0
@@ -201,19 +203,8 @@ class Account:
         self.ifsc_code = BRANCH_DIRECTORY[self.branch_code]["ifsc"]
         self.balance = round(float(self.balance), 2)
 
-        # Auto-compute interest & maturity returns
-        interest, maturity, mat_date = calculate_returns(
-            self.account_type,
-            self.balance,
-            self.interest_rate,
-            self.tenure_months,
-            self.date_opened,
-        )
-        self.interest_earned = interest
-        self.maturity_amount = maturity
-        self.maturity_date = mat_date
+        self.recalculate_returns()
 
-        # Issue ATM Card & Cheque Book for transactional accounts (Savings & Current)
         if self.account_type in ("Savings", "Current"):
             if not self.atm_card_number:
                 card, pin = generate_atm_card_details()
@@ -226,7 +217,7 @@ class Account:
                 self.cheque_end_no = e_no
 
     def recalculate_returns(self) -> None:
-        """Refresh projected interest & maturity value whenever balance changes."""
+        """Refresh projected interest and maturity value whenever balance changes."""
         interest, maturity, mat_date = calculate_returns(
             self.account_type,
             self.balance,
@@ -238,14 +229,13 @@ class Account:
         self.maturity_amount = maturity
         self.maturity_date = mat_date
 
-    def to_dict(self) -> Dict:
+    def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
 
     @classmethod
-    def from_dict(cls, data: Dict) -> "Account":
+    def from_dict(cls, data: Dict[str, Any]) -> "Account":
         used = data.get("used_cheques", [])
         if isinstance(used, str):
-            import json
             try:
                 used = json.loads(used)
             except Exception:
@@ -253,13 +243,13 @@ class Account:
         return cls(
             account_number=str(data["account_number"]),
             customer_id=str(data["customer_id"]),
-            customer_name=str(data.get("customer_name", "Unknown")),
+            customer_name=str(data.get("customer_name") or "Unknown"),
             account_type=str(data.get("account_type", "Savings")),
             balance=float(data.get("balance", 0.0)),
-            branch_code=str(data.get("branch_code", "0402")),
-            ifsc_code=str(data.get("ifsc_code", "FINC0000402")),
-            date_opened=str(data.get("date_opened", datetime.now().strftime("%Y-%m-%d"))),
-            status=str(data.get("status", "Active")),
+            branch_code=str(data.get("branch_code") or "0402"),
+            ifsc_code=str(data.get("ifsc_code") or "FINC0000402"),
+            date_opened=str(data.get("date_opened") or datetime.now().strftime("%Y-%m-%d")),
+            status=str(data.get("status") or "Active"),
             min_balance=float(data.get("min_balance", 0.0)),
             interest_rate=float(data.get("interest_rate", 0.0)),
             tenure_months=int(data.get("tenure_months", 0)),
@@ -284,38 +274,71 @@ class Transaction:
     timestamp: str
     tx_type: str  # "Deposit", "Withdrawal", "Transfer"
     amount: float
-    source_account: Optional[str]
-    destination_account: Optional[str]
-    channel: str = "Branch Cash"
-    instrument_number: str = ""
-    account_holder_name: str = ""
+    source_account: Optional[str] = None
+    destination_account: Optional[str] = None
     status: str = "Success"
     description: str = ""
     flag_reasons: List[str] = field(default_factory=list)
+    channel: str = "Branch Cash"
+    instrument_number: str = ""
+    account_holder_name: str = ""
 
     def __post_init__(self) -> None:
         self.amount = round(float(self.amount), 2)
-        self.tx_type = self.tx_type.capitalize()
+        self.tx_type = self.tx_type.strip().capitalize()
 
-    def to_dict(self) -> Dict:
-        return asdict(self)
+    def to_dict(self) -> Dict[str, Any]:
+        """Return dictionary suitable for Supabase JSONB and API serialization."""
+        return {
+            "reference_id": self.reference_id,
+            "timestamp": self.timestamp,
+            "tx_type": self.tx_type,
+            "channel": self.channel,
+            "instrument_number": self.instrument_number,
+            "amount": self.amount,
+            "source_account": self.source_account,
+            "destination_account": self.destination_account,
+            "account_holder_name": self.account_holder_name,
+            "status": self.status,
+            "description": self.description,
+            "flag_reasons": list(self.flag_reasons),
+        }
+
+    def to_csv_dict(self) -> Dict[str, Any]:
+        """Return flat string-friendly dictionary for CSV export."""
+        d = self.to_dict()
+        d["source_account"] = self.source_account or ""
+        d["destination_account"] = self.destination_account or ""
+        d["flag_reasons"] = "; ".join(self.flag_reasons) if self.flag_reasons else ""
+        return d
 
     @classmethod
-    def from_dict(cls, data: Dict) -> "Transaction":
-        reasons = data.get("flag_reasons", [])
-        if isinstance(reasons, str):
-            reasons = [r.strip() for r in reasons.split(";") if r.strip()]
+    def from_dict(cls, data: Dict[str, Any]) -> "Transaction":
+        raw_reasons = data.get("flag_reasons", [])
+        if isinstance(raw_reasons, str):
+            try:
+                parsed = json.loads(raw_reasons)
+                reasons = [str(r).strip() for r in parsed if str(r).strip()] if isinstance(parsed, list) else []
+            except json.JSONDecodeError:
+                reasons = [r.strip() for r in raw_reasons.split(";") if r.strip()]
+        elif isinstance(raw_reasons, list):
+            reasons = [str(r).strip() for r in raw_reasons if str(r).strip()]
+        else:
+            reasons = []
+
+        src = data.get("source_account") or None
+        dst = data.get("destination_account") or None
         return cls(
             reference_id=str(data["reference_id"]),
             timestamp=str(data["timestamp"]),
             tx_type=str(data["tx_type"]),
             amount=float(data["amount"]),
-            source_account=data.get("source_account"),
-            destination_account=data.get("destination_account"),
-            channel=str(data.get("channel", "Branch Cash")),
-            instrument_number=str(data.get("instrument_number", "")),
-            account_holder_name=str(data.get("account_holder_name", "")),
-            status=str(data.get("status", "Success")),
-            description=str(data.get("description", "")),
-            flag_reasons=list(reasons),
+            source_account=str(src) if src else None,
+            destination_account=str(dst) if dst else None,
+            status=str(data.get("status") or "Success"),
+            description=str(data.get("description") or ""),
+            flag_reasons=reasons,
+            channel=str(data.get("channel") or "Branch Cash"),
+            instrument_number=str(data.get("instrument_number") or ""),
+            account_holder_name=str(data.get("account_holder_name") or ""),
         )

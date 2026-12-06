@@ -1,25 +1,39 @@
-"""HTTP web server & REST API for FINCORE Core Banking Portal (Supabase + Branch Prefixes + ATM/Cheque)."""
+"""HTTP web server & REST API for the combined FinVault + FINCORE Banking Portal (Supabase + Local)."""
 
-from http.server import HTTPServer, BaseHTTPRequestHandler
+import io
 import json
+import mimetypes
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Optional
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import parse_qs, urlparse
 
-from analysis import FinancialAnalyzer
-from exceptions import BankingError, DataPersistenceError
+from matplotlib.backends.backend_agg import FigureCanvasAgg
+from matplotlib.figure import Figure
+
+from analysis import (
+    FinancialAnalyzer,
+    compare_transaction_types,
+    filter_df_for_period_scope,
+    get_period_statistics,
+    overall_numpy_summary,
+    top_accounts_by_volume,
+    transactions_to_dataframe,
+)
+from exceptions import BankingError, DataStorageError
 from fraud_detection import FraudDetector
-from models import BRANCH_DIRECTORY
+from models import BRANCH_DIRECTORY, FD_RATE_BY_TENURE
 from report_generator import ReportGenerator
-from transaction_service import BankingService, FD_RATE_BY_TENURE
+from transaction_service import BankingService
 from validators import validate_date_str
 from web_scraper import FinancialWebExtractor
 
 BASE_DIR = Path(__file__).resolve().parent
 FRONTEND_DIR = BASE_DIR / "frontend"
+REPORTS_DIR = BASE_DIR / "data" / "reports"
 
 detector = FraudDetector()
-reporter = ReportGenerator(output_dir=str(BASE_DIR / "data"))
+reporter = ReportGenerator(reports_dir=str(REPORTS_DIR))
 scraper = FinancialWebExtractor(cache_file=str(BASE_DIR / "data" / "market_rates_cache.json"))
 
 service: Optional[BankingService] = None
@@ -27,12 +41,12 @@ startup_error: Optional[str] = None
 
 try:
     service = BankingService(data_dir=str(BASE_DIR / "data"), fraud_detector=detector)
-except DataPersistenceError as exc:
+except DataStorageError as exc:
     startup_error = str(exc)
 
 
 class BankingRequestHandler(BaseHTTPRequestHandler):
-    """Serves static light-mode banking portal assets and JSON REST endpoints."""
+    """Serves FinCore/FinVault web portal assets and JSON REST endpoints."""
 
     def _send_json(self, payload: dict, status: int = 200) -> None:
         body = json.dumps(payload, indent=2).encode("utf-8")
@@ -64,13 +78,9 @@ class BankingRequestHandler(BaseHTTPRequestHandler):
         global service, startup_error
         if service is not None:
             return service
-        try:
-            service = BankingService(data_dir=str(BASE_DIR / "data"), fraud_detector=detector)
-            startup_error = None
-            return service
-        except DataPersistenceError as exc:
-            startup_error = str(exc)
-            raise
+        service = BankingService(data_dir=str(BASE_DIR / "data"), fraud_detector=detector)
+        startup_error = None
+        return service
 
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
@@ -86,37 +96,50 @@ class BankingRequestHandler(BaseHTTPRequestHandler):
                 return self._send_file(FRONTEND_DIR / "app.js", "application/javascript; charset=utf-8")
 
             if path == "/api/meta":
-                return self._send_json({
-                    "branches": BRANCH_DIRECTORY,
-                    "fd_rates": FD_RATE_BY_TENURE,
-                })
+                return self._send_json(
+                    {
+                        "branches": BRANCH_DIRECTORY,
+                        "fd_rates": FD_RATE_BY_TENURE,
+                    }
+                )
+
+            if path == "/api/reports/file":
+                filename = Path(qs.get("name", [""])[0]).name
+                target = REPORTS_DIR / filename
+                if not filename or not target.exists():
+                    return self._send_json({"error": "Report file not found."}, status=404)
+                ctype, _ = mimetypes.guess_type(str(target))
+                return self._send_file(target, ctype or "application/octet-stream")
 
             svc = self._require_service()
 
             if path == "/api/overview":
                 accounts = svc.list_accounts()
-                flagged = detector.scan_all_transactions(svc.transactions)
+                flagged = detector.scan_all_transactions_dicts(svc.transactions)
                 by_type = {"Savings": 0.0, "Current": 0.0, "FD": 0.0, "MutualFund": 0.0}
                 for a in accounts:
                     by_type[a.account_type] = round(by_type.get(a.account_type, 0.0) + a.balance, 2)
                 total_aum = round(sum(a.balance for a in accounts), 2)
-                return self._send_json({
-                    "customers_count": len(svc.customers),
-                    "accounts_count": len(accounts),
-                    "transactions_count": len(svc.transactions),
-                    "flagged_count": len(flagged),
-                    "total_balance": total_aum,
-                    "product_balances": by_type,
-                    "queue_size": len(svc.pending_queue),
-                    "stack_size": len(svc.recent_stack),
-                    "supabase_url": svc.db.url,
-                })
+                return self._send_json(
+                    {
+                        "customers_count": len(svc.customers),
+                        "accounts_count": len(accounts),
+                        "transactions_count": len(svc.transactions),
+                        "flagged_count": len(flagged),
+                        "total_balance": total_aum,
+                        "product_balances": by_type,
+                        "queue_size": len(svc.pending_queue),
+                        "stack_size": len(svc.recent_stack),
+                        "db_mode": svc.db_mode,
+                        "supabase_url": svc.db.url,
+                    }
+                )
 
             if path == "/api/customers":
                 customers_out = []
                 for c in svc.list_customers():
                     c_dict = c.to_dict()
-                    accs = svc.account_map.by_customer(c.customer_id)
+                    accs = svc.account_directory.by_customer(c.customer_id)
                     c_dict["accounts"] = [a.to_dict() for a in accs]
                     c_dict["total_holdings"] = round(sum(a.balance for a in accs), 2)
                     customers_out.append(c_dict)
@@ -127,6 +150,11 @@ class BankingRequestHandler(BaseHTTPRequestHandler):
                 matched = svc.search_accounts(q) if q else svc.list_accounts()
                 return self._send_json({"accounts": [a.to_dict() for a in matched]})
 
+            if path == "/api/balance":
+                acc_num = qs.get("account", [""])[0]
+                info = svc.balance_enquiry(acc_num)
+                return self._send_json({"balance_info": info})
+
             if path == "/api/transactions":
                 acc_num = qs.get("account", [None])[0]
                 if acc_num:
@@ -136,28 +164,107 @@ class BankingRequestHandler(BaseHTTPRequestHandler):
                 return self._send_json({"transactions": [t.to_dict() for t in txs]})
 
             if path == "/api/stack":
-                recent = svc.recent_stack.recent(10)
-                return self._send_json({
-                    "stack": [t.to_dict() for t in recent],
-                    "queue": svc.pending_queue.to_list(),
-                })
+                recent = svc.recent_stack.view_recent(10)
+                return self._send_json(
+                    {
+                        "stack": [t.to_dict() for t in recent],
+                        "queue": svc.pending_queue.list_pending(),
+                    }
+                )
 
             if path == "/api/fraud":
-                flagged = detector.scan_all_transactions(svc.transactions)
+                flagged = detector.scan_all_transactions_dicts(svc.transactions)
                 return self._send_json({"flagged": flagged})
+
+            if path == "/api/analysis/chart":
+                period = qs.get("period", ["monthly"])[0]
+                df = transactions_to_dataframe(svc.transactions)
+                period_df = get_period_statistics(df, period=period)
+                scoped_df, scope_label = filter_df_for_period_scope(df, period=period)
+                type_df = compare_transaction_types(scoped_df)
+                top_df = top_accounts_by_volume(scoped_df, top_n=5)
+
+                fig = Figure(figsize=(13.5, 4.0), dpi=130, facecolor="#ffffff")
+                FigureCanvasAgg(fig)
+                ax1 = fig.add_subplot(131)
+                ax2 = fig.add_subplot(132)
+                ax3 = fig.add_subplot(133)
+
+                for ax in (ax1, ax2, ax3):
+                    ax.spines["top"].set_visible(False)
+                    ax.spines["right"].set_visible(False)
+                    ax.grid(axis="y", linestyle="--", alpha=0.35)
+
+                p_label = {"daily": "Daily", "monthly": "Monthly", "yearly": "Yearly"}.get(
+                    period.lower(), "Monthly"
+                )
+                if not period_df.empty:
+                    plot_df = period_df.tail(20) if period.lower() in {"d", "daily"} else period_df
+                    labels = plot_df["period"].astype(str).tolist()
+                    x_pos = list(range(len(labels)))
+                    ax1.bar(x_pos, plot_df["total_amount"], color="#2563eb")
+                    title_suffix = " (Recent Days)" if period.lower() in {"d", "daily"} and len(period_df) > 20 else ""
+                    ax1.set_title(f"{p_label} Volume{title_suffix}", fontsize=11, fontweight="bold", color="#0f172a")
+                    step = max(1, (len(labels) + 6) // 7)
+                    tick_idx = x_pos[::step]
+                    ax1.set_xticks(tick_idx)
+                    ax1.set_xticklabels([labels[i] for i in tick_idx], rotation=35, ha="right", fontsize=8)
+                    ax1.tick_params(axis="y", labelsize=8.5)
+                else:
+                    ax1.set_title(f"{p_label} Volume (No Data)", fontsize=10.5, fontweight="bold")
+
+                if not type_df.empty:
+                    color_map = {"Deposit": "#10b981", "Withdrawal": "#f43f5e", "Transfer": "#3b82f6"}
+                    colors = [color_map.get(t, "#64748b") for t in type_df["tx_type"]]
+                    ax2.bar(type_df["tx_type"], type_df["total_amount"], color=colors, width=0.52)
+                    ax2.set_title(f"Type Comparison ({scope_label})", fontsize=10.5, fontweight="bold", color="#0f172a")
+                    ax2.tick_params(axis="both", labelsize=9)
+                else:
+                    ax2.set_title("Type Comparison (No Data)", fontsize=10.5, fontweight="bold")
+
+                if not top_df.empty:
+                    top5 = top_df.head(5).iloc[::-1]
+                    ax3.barh(top5["account_number"], top5["total_volume"], color="#7c3aed", height=0.55)
+                    ax3.set_title(f"Top 5 Accounts ({scope_label})", fontsize=10.5, fontweight="bold", color="#0f172a")
+                    ax3.grid(axis="x", linestyle="--", alpha=0.35)
+                    ax3.grid(axis="y", visible=False)
+                    ax3.tick_params(axis="both", labelsize=8.5)
+                else:
+                    ax3.set_title("Top 5 Accounts (No Data)", fontsize=10.5, fontweight="bold")
+
+                fig.tight_layout(pad=1.8)
+                buf = io.BytesIO()
+                fig.savefig(buf, format="png", dpi=130, bbox_inches="tight", facecolor="#ffffff")
+                img_bytes = buf.getvalue()
+                self.send_response(200)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(img_bytes)))
+                self.end_headers()
+                self.wfile.write(img_bytes)
+                return
 
             if path == "/api/analysis":
                 period = qs.get("period", ["monthly"])[0]
                 analyzer = FinancialAnalyzer(svc.transactions)
+                df = transactions_to_dataframe(svc.transactions)
+                numpy_kpis = overall_numpy_summary(df)
                 stats = analyzer.period_stats(period).to_dict(orient="records")
-                types = analyzer.type_comparison().to_dict(orient="records")
-                top_accs = analyzer.top_accounts_by_volume(5).to_dict(orient="records")
-                return self._send_json({
-                    "period": period,
-                    "period_stats": stats,
-                    "type_comparison": types,
-                    "top_accounts": top_accs,
-                })
+                scoped_df, scope_label = filter_df_for_period_scope(df, period=period)
+                scoped_analyzer = FinancialAnalyzer([])
+                scoped_analyzer.df = scoped_df
+                types = scoped_analyzer.type_comparison().to_dict(orient="records")
+                top_accs = scoped_analyzer.top_accounts_by_volume(5).to_dict(orient="records")
+                return self._send_json(
+                    {
+                        "period": period,
+                        "scope_label": scope_label,
+                        "numpy_kpis": numpy_kpis,
+                        "period_stats": stats,
+                        "type_comparison": types,
+                        "top_accounts": top_accs,
+                    }
+                )
 
             if path == "/api/rates":
                 rates, mode = scraper.fetch_market_rates()
@@ -178,6 +285,52 @@ class BankingRequestHandler(BaseHTTPRequestHandler):
             body = self._read_json_body()
             svc = self._require_service()
 
+            if path == "/api/supabase/connect":
+                url = body.get("supabase_url", "").strip()
+                key = body.get("api_key", "").strip()
+                push_data = bool(body.get("push_data", True))
+
+                old_customers = list(svc.customers.values())
+                old_accounts = svc.list_accounts()
+                old_txs = list(svc.transactions)
+
+                svc.connect_supabase(url, key, save_to_env=True, env_path=BASE_DIR / ".env")
+                pushed = None
+                if push_data and not svc.customers and old_customers:
+                    for c in old_customers:
+                        svc.db.upsert_customer(c)
+                    for a in old_accounts:
+                        svc.db.upsert_account(a)
+                    for tx in old_txs:
+                        svc.db.upsert_transaction(tx)
+                    svc.load_all_data()
+                    pushed = len(svc.transactions)
+                elif push_data and not svc.customers:
+                    svc.seed_sample_data()
+                    pushed = len(svc.transactions)
+
+                return self._send_json(
+                    {
+                        "message": (
+                            f"Connected to Supabase ({svc.db.url})."
+                            + (f" Synced {pushed} transactions." if pushed is not None else "")
+                        ),
+                        "db_mode": svc.db_mode,
+                        "supabase_url": svc.db.url,
+                    }
+                )
+
+            if path == "/api/supabase/seed":
+                svc.seed_sample_data()
+                return self._send_json(
+                    {
+                        "message": (
+                            f"Seeded {len(svc.customers)} customers, {len(svc.account_directory)} accounts, "
+                            f"and {len(svc.transactions)} transactions into {svc.db_mode.upper()}."
+                        )
+                    }
+                )
+
             if path == "/api/customers":
                 created = svc.create_customer_with_account(
                     name=body.get("name", ""),
@@ -190,11 +343,17 @@ class BankingRequestHandler(BaseHTTPRequestHandler):
                 )
                 cust = created["customer"]
                 acc = created["account"]
-                return self._send_json({
-                    "message": f"Customer {cust.name} ({cust.customer_id}) added with {acc.account_type} A/C {acc.account_number} (Balance ₹0.00 — deposit funds first to book FD/MF).",
-                    "customer": cust.to_dict(),
-                    "account": acc.to_dict(),
-                }, status=201)
+                return self._send_json(
+                    {
+                        "message": (
+                            f"Customer {cust.name} ({cust.customer_id}) added with "
+                            f"{acc.account_type} A/C {acc.account_number}."
+                        ),
+                        "customer": cust.to_dict(),
+                        "account": acc.to_dict(),
+                    },
+                    status=201,
+                )
 
             if path == "/api/customers/update":
                 cust = svc.update_customer(
@@ -213,9 +372,9 @@ class BankingRequestHandler(BaseHTTPRequestHandler):
                 cid = body.get("customer_id", "").strip()
                 if cname and acc_no:
                     cust = svc.delete_customer_verified(cname, acc_no)
-                    return self._send_json({
-                        "message": f"Verified & deleted customer {cust.name} ({cust.customer_id}) and linked accounts."
-                    })
+                    return self._send_json(
+                        {"message": f"Verified & deleted customer {cust.name} ({cust.customer_id}) and linked accounts."}
+                    )
                 if cid:
                     svc.delete_customer(cid)
                     return self._send_json({"message": f"Customer {cid} removed."})
@@ -224,13 +383,19 @@ class BankingRequestHandler(BaseHTTPRequestHandler):
                     status=400,
                 )
 
+            if path == "/api/accounts/status":
+                acc = svc.update_account_status(body.get("account_number", ""), body.get("status", "Active"))
+                return self._send_json(
+                    {"message": f"Account {acc.account_number} status updated to {acc.status}.", "account": acc.to_dict()}
+                )
+
             if path == "/api/accounts/close":
                 cname = body.get("customer_name", "").strip()
                 acc_no = body.get("account_number", "").strip()
                 acc = svc.close_account_verified(cname, acc_no)
-                return self._send_json({
-                    "message": f"Closed & deleted {acc.account_type} A/C {acc.account_number} ({acc.customer_name})."
-                })
+                return self._send_json(
+                    {"message": f"Closed & deleted {acc.account_type} A/C {acc.account_number} ({acc.customer_name})."}
+                )
 
             if path == "/api/accounts":
                 acc = svc.create_account(
@@ -242,15 +407,19 @@ class BankingRequestHandler(BaseHTTPRequestHandler):
                     branch_code=body.get("branch_code") or None,
                     funding_account_number=body.get("funding_account_number") or None,
                 )
-                return self._send_json({
-                    "message": f"{acc.account_type} A/C {acc.account_number} created for {acc.customer_name}.",
-                    "account": acc.to_dict(),
-                }, status=201)
+                return self._send_json(
+                    {
+                        "message": f"{acc.account_type} A/C {acc.account_number} created for {acc.customer_name}.",
+                        "account": acc.to_dict(),
+                    },
+                    status=201,
+                )
 
             if path == "/api/transactions/deposit":
                 tx = svc.deposit(
                     body.get("account_number", ""),
                     body.get("amount", 0),
+                    reference_id=body.get("reference_id") or None,
                     description=body.get("description") or "Branch cash / NEFT deposit",
                     channel=body.get("channel") or "Branch Cash",
                 )
@@ -260,19 +429,23 @@ class BankingRequestHandler(BaseHTTPRequestHandler):
                 tx = svc.withdraw(
                     body.get("account_number", ""),
                     body.get("amount", 0),
+                    reference_id=body.get("reference_id") or None,
                     description=body.get("description") or "Account withdrawal",
                     channel=body.get("channel") or "Branch Slip",
                     atm_card_number=body.get("atm_card_number", ""),
                     atm_pin=body.get("atm_pin", ""),
                     cheque_number=body.get("cheque_number", ""),
                 )
-                return self._send_json({"message": f"Withdrawal via {tx.channel} ({tx.reference_id}) -> {tx.status}.", "transaction": tx.to_dict()})
+                return self._send_json(
+                    {"message": f"Withdrawal via {tx.channel} ({tx.reference_id}) -> {tx.status}.", "transaction": tx.to_dict()}
+                )
 
             if path == "/api/transactions/transfer":
                 tx = svc.transfer(
                     body.get("source_account", ""),
                     body.get("destination_account", ""),
                     body.get("amount", 0),
+                    reference_id=body.get("reference_id") or None,
                     description=body.get("description") or "IMPS / NEFT transfer",
                     channel=body.get("channel") or "IMPS / NEFT",
                 )
@@ -288,38 +461,54 @@ class BankingRequestHandler(BaseHTTPRequestHandler):
                     return self._send_json({"message": "Pending queue is empty."})
                 return self._send_json({"message": f"Processed {tx.reference_id} -> {tx.status}.", "transaction": tx.to_dict()})
 
+            if path == "/api/queue/process_all":
+                txs = svc.process_pending_queue()
+                return self._send_json({"message": f"Processed {len(txs)} queued transaction(s) in FIFO order."})
+
             if path == "/api/stack/undo":
                 tx = svc.undo_last_transaction()
-                if not tx:
-                    return self._send_json({"message": "Stack is empty — nothing to undo."})
-                return self._send_json({"message": f"Reversed {tx.reference_id} ({tx.tx_type} ₹{tx.amount:,.2f})."})
+                return self._send_json({"message": f"Reversed {tx.reference_id} ({tx.tx_type} {tx.amount:,.2f})."})
+
+            if path == "/api/fraud/scan":
+                flagged = svc.run_fraud_scan()
+                return self._send_json({"message": f"Fraud scan complete: {len(flagged)} transaction(s) flagged."})
 
             if path == "/api/reports/statement":
                 acc = svc.get_account(body.get("account_number", ""))
-                sd = validate_date_str(body.get("start_date"), "Start date")
-                ed = validate_date_str(body.get("end_date"), "End date")
+                sd = validate_date_str(body.get("start_date"), "Start date", allow_empty=True)
+                ed = validate_date_str(body.get("end_date"), "End date", allow_empty=True)
                 paths = reporter.export_account_statement(acc, svc.transactions, sd, ed)
-                return self._send_json({
-                    "message": "Account statement exported.",
-                    "files": {k: str(v) for k, v in paths.items()},
-                })
+                return self._send_json(
+                    {
+                        "message": "Account statement exported (CSV, TXT & PDF).",
+                        "files": {k: str(v) for k, v in paths.items()},
+                        "downloads": {k: f"/api/reports/file?name={Path(v).name}" for k, v in paths.items()},
+                    }
+                )
 
             if path == "/api/reports/summary":
                 period = body.get("period", "monthly")
                 analyzer = FinancialAnalyzer(svc.transactions)
                 out = reporter.export_financial_summary(analyzer, period=period)
-                return self._send_json({
-                    "message": "Financial summary exported.",
-                    "files": {k: str(v) for k, v in out.items() if v is not None},
-                })
+                valid_files = {k: str(v) for k, v in out.items() if v is not None}
+                return self._send_json(
+                    {
+                        "message": "Financial summary & charts exported.",
+                        "files": valid_files,
+                        "downloads": {k: f"/api/reports/file?name={Path(v).name}" for k, v in valid_files.items()},
+                    }
+                )
 
             if path == "/api/reports/suspicious":
-                flagged = detector.scan_all_transactions(svc.transactions)
+                flagged = detector.scan_all_transactions_dicts(svc.transactions)
                 p = reporter.export_suspicious_report(flagged)
-                return self._send_json({
-                    "message": "Suspicious report exported.",
-                    "files": {"txt": str(p)},
-                })
+                return self._send_json(
+                    {
+                        "message": "Suspicious report exported.",
+                        "files": {"txt": str(p)},
+                        "downloads": {"txt": f"/api/reports/file?name={Path(p).name}"},
+                    }
+                )
 
             self._send_json({"error": f"Unknown endpoint: {path}"}, status=404)
 
@@ -329,15 +518,15 @@ class BankingRequestHandler(BaseHTTPRequestHandler):
             self._send_json({"error": f"Server error: {exc}"}, status=500)
 
     def log_message(self, format: str, *args) -> None:
-        print(f"[FINCORE-CORE] {self.address_string()} - {format % args}")
+        print(f"[FINVAULT-WEB] {self.address_string()} - {format % args}")
 
 
 def run_web(host: str = "127.0.0.1", port: int = 8000) -> None:
     server = HTTPServer((host, port), BankingRequestHandler)
     print("=" * 68)
-    print(f" FINCORE Bank Portal running at: http://{host}:{port}")
+    print(f" FinVault + FinCore Web Portal running at: http://{host}:{port}")
     if service is not None:
-        print(f" Connected to Supabase: {service.db.url}")
+        print(f" Database Mode: {service.db_mode.upper()} ({service.db.url})")
     else:
         print(f" WARNING: {startup_error}")
     print(" Press Ctrl+C to stop the server.")

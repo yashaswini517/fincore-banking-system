@@ -1,16 +1,20 @@
-"""Custom exception hierarchy for the Banking Transaction and Financial Analysis System."""
+"""Custom exception classes for the Banking Transaction and Financial Analysis System."""
 
 
 class BankingError(Exception):
-    """Base exception for all banking domain errors."""
+    """Base exception for all banking application errors."""
+
+
+class ValidationError(BankingError):
+    """Raised when input validation fails (customer details, dates, formats)."""
 
 
 class InvalidCustomerError(BankingError):
-    """Raised when customer profile data fails validation or a customer is not found."""
+    """Raised when a customer ID is not found or customer data is invalid."""
 
 
 class InvalidAccountError(BankingError):
-    """Raised when an account number is malformed, missing, or inactive."""
+    """Raised when an account number is invalid, inactive, or does not exist."""
 
 
 class InvalidAmountError(BankingError):
@@ -18,16 +22,35 @@ class InvalidAmountError(BankingError):
 
 
 class InsufficientBalanceError(BankingError):
-    """Raised when a withdrawal or transfer violates available or minimum balance rules."""
+    """Raised when an account does not have enough balance for a transaction."""
+
+
+class MinimumBalanceViolationError(InsufficientBalanceError):
+    """Raised when a withdrawal or transfer breaches an account's minimum balance."""
+
+
+class InvalidReferenceError(BankingError):
+    """Raised when a transaction reference ID has an invalid format."""
 
 
 class DuplicateReferenceError(BankingError):
-    """Raised when a transaction reference ID already exists."""
+    """Raised when a transaction reference ID already exists in the system."""
 
 
-class DataPersistenceError(BankingError):
-    """Raised when reading or writing to the SQLite database fails."""
+class DataStorageError(BankingError):
+    """Raised when reading from or writing to Supabase or local storage fails."""
 
 
-class ExternalDataError(BankingError):
-    """Raised when fetching external financial data fails or is disallowed."""
+# Compatibility aliases
+DataPersistenceError = DataStorageError
+
+
+class NetworkScrapeError(BankingError):
+    """Raised when web data extraction fails or is blocked by robots.txt."""
+
+
+ExternalDataError = NetworkScrapeError
+
+
+class TransactionUndoError(BankingError):
+    """Raised when there are no eligible transactions to undo."""

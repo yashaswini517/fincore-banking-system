@@ -1,15 +1,39 @@
-cd "D:\Python Activity\banking_system"
-
-@"
+# Secrets & Supabase credentials (keep .env.example tracked)
 .env
+.env.*
+!.env.example
+
+# Python bytecode & caches
 __pycache__/
 *.py[cod]
+*$py.class
+*.pyo
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environments
 .venv/
-venv*/
-data/*.csv
-data/*.txt
-data/*.pdf
-data/*.png
-data/*.json
-data/*.db
-"@ | Out-File -FilePath .gitignore -Encoding utf8
+venv/
+env/
+ENV/
+
+# Generated runtime data, caches & exported reports
+data/customers.json
+data/accounts.json
+data/transactions.csv
+data/cached_rates.json
+data/market_rates_cache.json
+data/reports/
+
+# Build / packaging artifacts
+build/
+dist/
+*.egg-info/
+*.spec
+
+# IDE & OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

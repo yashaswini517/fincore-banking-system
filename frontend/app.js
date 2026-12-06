@@ -179,8 +179,13 @@ updateWithdrawChannelUI();
 async function refreshAll() {
   try {
     const overview = await apiGet("/api/overview");
-    document.getElementById("dbStatusTitle").textContent = "Supabase Connected";
-    document.getElementById("dbStatusSub").textContent = overview.supabase_url.replace("https://", "");
+    if (overview.db_mode === "supabase") {
+      document.getElementById("dbStatusTitle").textContent = "Supabase Connected";
+      document.getElementById("dbStatusSub").textContent = overview.supabase_url.replace("https://", "");
+    } else {
+      document.getElementById("dbStatusTitle").textContent = "Local Fallback DB";
+      document.getElementById("dbStatusSub").textContent = "Click to connect Supabase";
+    }
 
     document.getElementById("kpiCustomers").textContent = overview.customers_count;
     document.getElementById("kpiAccounts").textContent = overview.accounts_count;
@@ -203,6 +208,7 @@ async function refreshAll() {
       loadTransactions(),
       loadStack(),
       loadFraud(),
+      loadRates(),
     ]);
   } catch (err) {
     document.getElementById("dbStatusTitle").textContent = "Check .env Config";
@@ -211,9 +217,109 @@ async function refreshAll() {
   }
 }
 
+function renderSvgBreakdownFallback(data, period) {
+  const wrap = document.getElementById("svgBreakdownFallback");
+  if (!wrap) return;
+  const rawStats = data.period_stats || [];
+  const stats = period === "daily" && rawStats.length > 20 ? rawStats.slice(-20) : rawStats;
+  const types = data.type_comparison || [];
+  const topAcc = (data.top_accounts || []).slice(0, 5);
+  const pLabel = { daily: "Daily", monthly: "Monthly", yearly: "Yearly" }[period] || "Monthly";
+  const scopeLabel = data.scope_label || "All-Time";
+
+  const makeVBarSvg = (title, items, colorFn) => {
+    const W = 380, H = 250, padL = 56, padR = 14, padT = 32, padB = 56;
+    const plotW = W - padL - padR, plotH = H - padT - padB;
+    const maxV = Math.max(...items.map((x) => Number(x.val) || 0), 1);
+    const gridLines = [0, 0.25, 0.5, 0.75, 1].map((f) => {
+      const y = padT + plotH * (1 - f);
+      const lbl = Math.round(maxV * f).toLocaleString("en-IN");
+      return `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="#e2e8f0" stroke-dasharray="3,3"/>` +
+             `<text x="${padL - 6}" y="${y + 3}" text-anchor="end" font-size="9" fill="#64748b">${lbl}</text>`;
+    }).join("");
+    const bw = items.length ? Math.min(44, (plotW / items.length) * 0.65) : 20;
+    const step = items.length ? plotW / items.length : plotW;
+    const labelStride = Math.max(1, Math.ceil(items.length / 6));
+    const bars = items.map((it, i) => {
+      const h = (Number(it.val) / maxV) * plotH;
+      const x = padL + i * step + (step - bw) / 2;
+      const y = padT + plotH - h;
+      const lx = padL + i * step + step / 2;
+      const showLbl = (i % labelStride === 0) || (i === items.length - 1 && items.length <= 12);
+      const lblTag = showLbl
+        ? `<text x="${lx}" y="${padT + plotH + 14}" text-anchor="end" transform="rotate(-35 ${lx} ${padT + plotH + 14})" font-size="9" fill="#334155">${it.label}</text>`
+        : "";
+      return `<rect x="${x}" y="${y}" width="${bw}" height="${Math.max(h, 1)}" rx="2" fill="${colorFn(it, i)}"><title>${it.label}: ${fmtMoney(it.val)}</title></rect>` + lblTag;
+    }).join("");
+    return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;background:#fff;">` +
+      `<text x="${W / 2}" y="18" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0f172a">${title}</text>` +
+      gridLines +
+      `<line x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT + plotH}" stroke="#334155"/>` +
+      `<line x1="${padL}" y1="${padT + plotH}" x2="${W - padR}" y2="${padT + plotH}" stroke="#334155"/>` +
+      bars + `</svg>`;
+  };
+
+  const makeHBarSvg = (title, items) => {
+    const W = 380, H = 250, padL = 114, padR = 20, padT = 32, padB = 34;
+    const plotW = W - padL - padR, plotH = H - padT - padB;
+    const maxV = Math.max(...items.map((x) => Number(x.val) || 0), 1);
+    const grid = [0, 0.5, 1].map((f) => {
+      const x = padL + plotW * f;
+      const lbl = Math.round(maxV * f).toLocaleString("en-IN");
+      return `<line x1="${x}" y1="${padT}" x2="${x}" y2="${padT + plotH}" stroke="#e2e8f0" stroke-dasharray="3,3"/>` +
+             `<text x="${x}" y="${padT + plotH + 16}" text-anchor="middle" font-size="9" fill="#64748b">${lbl}</text>`;
+    }).join("");
+    const step = items.length ? plotH / items.length : plotH;
+    const bh = Math.min(24, step * 0.6);
+    const bars = items.map((it, i) => {
+      const w = (Number(it.val) / maxV) * plotW;
+      const y = padT + i * step + (step - bh) / 2;
+      return `<rect x="${padL}" y="${y}" width="${Math.max(w, 2)}" height="${bh}" rx="2" fill="#7c3aed"><title>${it.label}: ${fmtMoney(it.val)}</title></rect>` +
+             `<text x="${padL - 6}" y="${y + bh / 2 + 3}" text-anchor="end" font-size="8.5" fill="#334155">${it.label}</text>`;
+    }).join("");
+    return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;background:#fff;">` +
+      `<text x="${W / 2}" y="18" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0f172a">${title}</text>` +
+      grid +
+      `<line x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT + plotH}" stroke="#334155"/>` +
+      `<line x1="${padL}" y1="${padT + plotH}" x2="${W - padR}" y2="${padT + plotH}" stroke="#334155"/>` +
+      bars + `</svg>`;
+  };
+
+  const typeColorMap = { Deposit: "#10b981", Withdrawal: "#f43f5e", Transfer: "#3b82f6" };
+  const dailyTitle = period === "daily" && rawStats.length > 20 ? `${pLabel} Volume (Recent Days)` : `${pLabel} Volume`;
+  const svg1 = makeVBarSvg(dailyTitle, stats.map((s) => ({ label: s.period, val: s.total })), () => "#2563eb");
+  const svg2 = makeVBarSvg(`Type Comparison (${scopeLabel})`, types.map((t) => ({ label: t.tx_type, val: t.total_amount })), (it) => typeColorMap[it.label] || "#64748b");
+  const svg3 = makeHBarSvg(`Top 5 Accounts (${scopeLabel})`, topAcc.map((a) => ({ label: a.account_number, val: a.total_volume })));
+
+  wrap.innerHTML = `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px;">${svg1}${svg2}${svg3}</div>`;
+  wrap.classList.remove("hidden");
+}
+
 async function loadAnalysis() {
   const period = document.getElementById("periodSelect").value;
   const data = await apiGet(`/api/analysis?period=${encodeURIComponent(period)}`);
+
+  const nk = data.numpy_kpis || {};
+  document.getElementById("npTotal").textContent = fmtMoney(nk.total_volume || 0);
+  document.getElementById("npMean").textContent = fmtMoney(nk.mean_amount || 0);
+  document.getElementById("npMedian").textContent = fmtMoney(nk.median_amount || 0);
+  document.getElementById("npStd").textContent = fmtMoney(nk.std_amount || 0);
+  document.getElementById("npMax").textContent = fmtMoney(nk.max_amount || 0);
+  document.getElementById("npP95").textContent = fmtMoney(nk.p95_amount || 0);
+
+  const mplImg = document.getElementById("mplBreakdownImg");
+  const svgWrap = document.getElementById("svgBreakdownFallback");
+  if (mplImg) {
+    mplImg.onerror = () => {
+      mplImg.classList.add("hidden");
+      renderSvgBreakdownFallback(data, period);
+    };
+    mplImg.onload = () => {
+      mplImg.classList.remove("hidden");
+      if (svgWrap) svgWrap.classList.add("hidden");
+    };
+    mplImg.src = `/api/analysis/chart?period=${encodeURIComponent(period)}&t=${Date.now()}`;
+  }
 
   const chartEl = document.getElementById("barChart");
   chartEl.innerHTML = "";
@@ -323,7 +429,10 @@ function renderCustomersTable(filterText = "") {
           <td><code>${c.phone}</code><br><span class="card-sub">${c.email}</span></td>
           <td>${accTags}</td>
           <td class="num"><strong>${fmtMoney(c.total_holdings)}</strong></td>
-          <td><button class="btn btn-outline btn-sm" onclick="openAccountForCustomer('${c.customer_id}', '${c.branch_code}')">+ Open A/C</button></td>
+          <td class="btn-row">
+            <button class="btn btn-outline btn-sm" onclick="openAccountForCustomer('${c.customer_id}', '${c.branch_code}')">+ Open A/C</button>
+            <button class="btn btn-outline btn-sm" onclick="openEditCustomerModal('${c.customer_id}')">Edit</button>
+          </td>
         </tr>
       `;
     })
@@ -337,7 +446,7 @@ function renderAccountsTable(productFilter = "ALL") {
 
   if (!filtered.length) {
     document.querySelector("#accountsTable tbody").innerHTML =
-      `<tr><td colspan="7" class="card-sub">No accounts found. Register a customer first, then open an account above.</td></tr>`;
+      `<tr><td colspan="8" class="card-sub">No accounts found. Register a customer first, then open an account above.</td></tr>`;
     return;
   }
 
@@ -350,6 +459,8 @@ function renderAccountsTable(productFilter = "ALL") {
       if (a.account_type === "MutualFund") metaLine = `${a.scheme_name} (~${a.interest_rate}% XIRR)`;
       if (a.account_type === "Savings") metaLine = `3.50% p.a. (1Y Est.) · ATM ..${(a.atm_card_number || "").slice(-4)}`;
       if (a.account_type === "Current") metaLine = `0% Business A/C · CHQ ${a.cheque_start_no}-${a.cheque_end_no}`;
+      const nextStatus = a.status === "Active" ? "Frozen" : "Active";
+      const statusPill = a.status === "Active" ? "pill-ok" : "pill-flag";
 
       return `
         <tr>
@@ -360,6 +471,10 @@ function renderAccountsTable(productFilter = "ALL") {
           <td class="num text-emerald"><strong>+${fmtMoney(a.interest_earned)}</strong></td>
           <td class="num"><strong>${fmtMoney(a.maturity_amount)}</strong></td>
           <td><span class="card-sub">${metaLine}</span></td>
+          <td>
+            <span class="pill ${statusPill}">${a.status}</span>
+            <button class="btn btn-outline btn-sm" style="margin-left:4px;" onclick="toggleAccountStatus('${a.account_number}', '${nextStatus}')">${nextStatus === "Frozen" ? "Freeze" : "Activate"}</button>
+          </td>
         </tr>
       `;
     })
@@ -455,7 +570,7 @@ async function loadTransactions(accountFilter = "") {
 }
 
 async function loadStack() {
-  const { stack } = await apiGet("/api/stack");
+  const { stack, queue } = await apiGet("/api/stack");
   document.querySelector("#stackTable tbody").innerHTML = stack
     .slice(0, 6)
     .map((t) => {
@@ -472,6 +587,24 @@ async function loadStack() {
       `;
     })
     .join("");
+
+  const qBody = document.querySelector("#pendingQueueTable tbody");
+  if (qBody) {
+    if (!queue || !queue.length) {
+      qBody.innerHTML = `<tr><td colspan="4" class="card-sub">Pending FIFO queue is empty.</td></tr>`;
+    } else {
+      qBody.innerHTML = queue
+        .map((q) => `
+          <tr>
+            <td><code>${q.reference_id}</code></td>
+            <td><strong>${q.tx_type}</strong></td>
+            <td class="num">${fmtMoney(q.amount)}</td>
+            <td><code>${q.source_account || "—"}</code> &rarr; <code>${q.destination_account || "—"}</code></td>
+          </tr>
+        `)
+        .join("");
+    }
+  }
 }
 
 async function loadFraud() {
@@ -662,32 +795,74 @@ document.getElementById("resetHistoryBtn").addEventListener("click", () => {
   loadTransactions().catch((e) => showToast(e.message, true));
 });
 
-document.getElementById("refreshRatesBtn").addEventListener("click", async () => {
+async function loadRates() {
   try {
     const { rates, mode } = await apiGet("/api/rates");
     document.getElementById("ratesSourceNote").textContent = mode;
-    document.querySelector("#ratesTable tbody").innerHTML = rates
+
+    const eurRow = rates.find((x) => x.Pair && x.Pair.startsWith("EUR / INR"));
+    const eurInr = eurRow ? parseFloat(String(eurRow.Rate).replace(/[₹,]/g, "")) : 89.32;
+
+    const formatted = rates.map((r) => {
+      let pair = r.Pair;
+      let rate = String(r.Rate || "");
+      if (pair === "EUR / JPY") {
+        const jpyPerEur = parseFloat(rate.replace(/[₹,]/g, ""));
+        if (jpyPerEur > 0 && eurInr > 0) {
+          pair = "100 JPY / INR (Japanese Yen)";
+          rate = fmtMoney((eurInr / jpyPerEur) * 100);
+        }
+      } else if (!rate.includes("₹") && !rate.includes("%")) {
+        const num = parseFloat(rate.replace(/,/g, ""));
+        if (!Number.isNaN(num)) rate = fmtMoney(num);
+      }
+      return { ...r, Pair: pair, Rate: rate };
+    });
+
+    document.querySelector("#ratesTable tbody").innerHTML = formatted
       .map((r) => `
         <tr>
           <td><strong>${r.Pair}</strong></td>
-          <td class="num">${r.Rate}</td>
+          <td class="num"><strong>${r.Rate}</strong></td>
           <td>${r.Source}</td>
           <td><code>${r.Updated}</code></td>
         </tr>
       `)
       .join("");
-    showToast("Market & FX rates updated.");
   } catch (err) {
-    showToast(err.message, true);
+    document.getElementById("ratesSourceNote").textContent = err.message;
   }
+}
+
+document.getElementById("refreshRatesBtn").addEventListener("click", async () => {
+  await loadRates();
+  showToast("Market & FX rates updated.");
 });
+
+function renderExportResult(res) {
+  document.getElementById("exportOutput").textContent = JSON.stringify(res.files, null, 2);
+  const dlBox = document.getElementById("exportDownloads");
+  const downloads = res.downloads || {};
+  dlBox.innerHTML = Object.entries(downloads)
+    .map(([k, url]) => `<a class="download-pill" href="${url}" target="_blank" download>Download ${k.toUpperCase()}</a>`)
+    .join("");
+
+  const chartImg = document.getElementById("exportChartPreview");
+  const firstChart = downloads.period_chart || downloads.type_chart;
+  if (firstChart) {
+    chartImg.src = firstChart;
+    chartImg.classList.remove("hidden");
+  } else {
+    chartImg.classList.add("hidden");
+  }
+}
 
 document.getElementById("statementForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   try {
     const body = Object.fromEntries(new FormData(e.target).entries());
     const res = await apiPost("/api/reports/statement", body);
-    document.getElementById("exportOutput").textContent = JSON.stringify(res.files, null, 2);
+    renderExportResult(res);
     showToast(res.message);
   } catch (err) {
     showToast(err.message, true);
@@ -698,7 +873,7 @@ document.getElementById("exportSummaryBtn").addEventListener("click", async () =
   try {
     const period = document.getElementById("reportPeriodSelect").value;
     const res = await apiPost("/api/reports/summary", { period });
-    document.getElementById("exportOutput").textContent = JSON.stringify(res.files, null, 2);
+    renderExportResult(res);
     showToast(res.message);
   } catch (err) {
     showToast(err.message, true);
@@ -709,6 +884,105 @@ document.getElementById("exportFraudBtn").addEventListener("click", async () => 
   try {
     const res = await apiPost("/api/reports/suspicious");
     showToast(`${res.message} (${res.files.txt})`);
+  } catch (err) {
+    showToast(err.message, true);
+  }
+});
+
+document.getElementById("runFraudScanBtn").addEventListener("click", async () => {
+  try {
+    const res = await apiPost("/api/fraud/scan");
+    showToast(res.message);
+    await refreshAll();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+});
+
+document.getElementById("processAllQueueBtn").addEventListener("click", async () => {
+  try {
+    const res = await apiPost("/api/queue/process_all");
+    showToast(res.message);
+    await refreshAll();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+});
+
+// Account status toggle & Edit Customer Modal
+window.toggleAccountStatus = async (account_number, status) => {
+  try {
+    const res = await apiPost("/api/accounts/status", { account_number, status });
+    showToast(res.message);
+    await refreshAll();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+};
+
+window.openEditCustomerModal = (customerId) => {
+  const c = cachedCustomers.find((x) => x.customer_id === customerId);
+  if (!c) return;
+  document.getElementById("editCustId").value = c.customer_id;
+  document.getElementById("editCustName").value = c.name;
+  document.getElementById("editCustPhone").value = c.phone;
+  document.getElementById("editCustEmail").value = c.email;
+  document.getElementById("editCustAddress").value = c.address;
+  document.getElementById("editCustomerModal").classList.remove("hidden");
+};
+
+["closeEditCustModalBtn", "cancelEditCustBtn"].forEach((id) => {
+  document.getElementById(id).addEventListener("click", () => {
+    document.getElementById("editCustomerModal").classList.add("hidden");
+  });
+});
+
+document.getElementById("editCustomerForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    const body = Object.fromEntries(new FormData(e.target).entries());
+    const res = await apiPost("/api/customers/update", body);
+    document.getElementById("editCustomerModal").classList.add("hidden");
+    showToast(res.message);
+    await refreshAll();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+});
+
+// Supabase Modal & Seed Demo Data
+function openSupabaseModal() {
+  document.getElementById("supabaseModal").classList.remove("hidden");
+}
+function closeSupabaseModal() {
+  document.getElementById("supabaseModal").classList.add("hidden");
+}
+document.getElementById("openSupabaseModalBtn").addEventListener("click", openSupabaseModal);
+document.getElementById("dbStatusPill").addEventListener("click", openSupabaseModal);
+document.getElementById("closeSupabaseModalBtn").addEventListener("click", closeSupabaseModal);
+document.getElementById("cancelSupabaseModalBtn").addEventListener("click", closeSupabaseModal);
+
+document.getElementById("supabaseConnectForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    const res = await apiPost("/api/supabase/connect", {
+      supabase_url: document.getElementById("sbUrlInput").value.trim(),
+      api_key: document.getElementById("sbKeyInput").value.trim(),
+      push_data: document.getElementById("sbPushDataChk").checked,
+    });
+    closeSupabaseModal();
+    showToast(res.message);
+    await refreshAll();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+});
+
+document.getElementById("seedDemoBtn").addEventListener("click", async () => {
+  try {
+    const res = await apiPost("/api/supabase/seed");
+    showToast(res.message);
+    await refreshAll();
   } catch (err) {
     showToast(err.message, true);
   }

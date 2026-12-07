@@ -234,11 +234,22 @@ class BankingRequestHandler(BaseHTTPRequestHandler):
 
                 fig.tight_layout(pad=1.8)
                 buf = io.BytesIO()
-                fig.savefig(buf, format="png", dpi=130, bbox_inches="tight", facecolor="#ffffff")
-                img_bytes = buf.getvalue()
+                try:
+                    fig.savefig(
+                        buf,
+                        format="png",
+                        dpi=130,
+                        bbox_inches="tight",
+                        facecolor="#ffffff",
+                    )
+                    img_bytes = buf.getvalue()
+                finally:
+                    buf.close()
+                    fig.clear()
+
                 self.send_response(200)
                 self.send_header("Content-Type", "image/png")
-                self.send_header("Cache-Control", "no-store")
+                self.send_header("Cache-Control", "no-store, max-age=0")
                 self.send_header("Content-Length", str(len(img_bytes)))
                 self.end_headers()
                 self.wfile.write(img_bytes)
@@ -272,10 +283,21 @@ class BankingRequestHandler(BaseHTTPRequestHandler):
 
             self._send_json({"error": f"Unknown endpoint: {path}"}, status=404)
 
+        except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+            print("[FINVAULT-WEB] Client disconnected during GET response.")
+
         except (BankingError, ValueError) as exc:
-            self._send_json({"error": str(exc)}, status=400)
+            try:
+                self._send_json({"error": str(exc)}, status=400)
+            except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+                print("[FINVAULT-WEB] Client disconnected before GET error response.")
+
         except Exception as exc:
-            self._send_json({"error": f"Server error: {exc}"}, status=500)
+            print(f"[FINVAULT-WEB] GET error: {exc}")
+            try:
+                self._send_json({"error": f"Server error: {exc}"}, status=500)
+            except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+                print("[FINVAULT-WEB] Client disconnected before GET error response.")
 
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
@@ -512,10 +534,21 @@ class BankingRequestHandler(BaseHTTPRequestHandler):
 
             self._send_json({"error": f"Unknown endpoint: {path}"}, status=404)
 
+        except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+            print("[FINVAULT-WEB] Client disconnected during POST response.")
+
         except (BankingError, ValueError) as exc:
-            self._send_json({"error": str(exc)}, status=400)
+            try:
+                self._send_json({"error": str(exc)}, status=400)
+            except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+                print("[FINVAULT-WEB] Client disconnected before POST error response.")
+
         except Exception as exc:
-            self._send_json({"error": f"Server error: {exc}"}, status=500)
+            print(f"[FINVAULT-WEB] POST error: {exc}")
+            try:
+                self._send_json({"error": f"Server error: {exc}"}, status=500)
+            except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+                print("[FINVAULT-WEB] Client disconnected before POST error response.")
 
     def log_message(self, format: str, *args) -> None:
         print(f"[FINVAULT-WEB] {self.address_string()} - {format % args}")

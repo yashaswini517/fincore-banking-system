@@ -1,0 +1,858 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FINCORE — Core Banking, FD Returns &amp; ATM/Cheque Operations</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div class="app-layout">
+    <aside class="rail">
+      <div class="rail-top">
+        <div class="brand">
+          <div class="brand-logo">Y</div>
+          <div>
+            <div class="brand-name">FINCORE Bank</div>
+            <div class="brand-tag">Core Banking &amp; Branch Desk</div>
+          </div>
+        </div>
+
+        <nav class="rail-nav">
+          <button class="rail-link active" data-tab="overview">
+            <span class="dot"></span> Dashboard &amp; Analytics
+          </button>
+          <button class="rail-link" data-tab="customers">
+            <span class="dot"></span> 1. Customers &amp; KYC
+          </button>
+          <button class="rail-link" data-tab="products">
+            <span class="dot"></span> 2. Accounts, FD &amp; Mutual Funds
+          </button>
+          <button class="rail-link" data-tab="search">
+            <span class="dot"></span> 3. Balance Enquiry &amp; Lookup
+          </button>
+          <button class="rail-link" data-tab="transactions">
+            <span class="dot"></span> 4. Deposit, ATM/Cheque Withdraw
+          </button>
+          <button class="rail-link" data-tab="fraud">
+            <span class="dot"></span> 5. Risk &amp; Fraud Monitor
+          </button>
+          <button class="rail-link" data-tab="reports">
+            <span class="dot"></span> 6. Market Rates &amp; Reports
+          </button>
+        </nav>
+      </div>
+
+      <div class="rail-bottom">
+        <div id="dbStatusPill" class="storage-pill">
+          <span class="status-dot"></span>
+          <div>
+            <div id="dbStatusTitle">Supabase Cloud DB</div>
+            <code id="dbStatusSub" class="db-sub">Connecting...</code>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <div class="workspace">
+      <header class="header">
+        <div>
+          <h1 id="viewTitle">Branch Overview &amp; Financial Intelligence</h1>
+          <p id="viewSubtitle" class="header-sub">Step 1: Register Customer &rarr; Step 2: Open Branch-Prefixed Account / FD / MF &rarr; Step 3: Transact via ATM, Cheque or NEFT</p>
+        </div>
+        <div class="header-actions">
+          <button class="btn btn-outline" id="openSupabaseModalBtn">Connect Supabase</button>
+          <button class="btn btn-outline" id="seedDemoBtn">Seed Demo Data</button>
+          <button class="btn btn-outline" data-jump="customers">+ Add Customer</button>
+          <button class="btn btn-primary" data-jump="products">+ Open Account / FD</button>
+        </div>
+      </header>
+
+      <div id="toast" class="toast hidden" role="status"></div>
+
+      <!-- TAB 1: OVERVIEW -->
+      <section id="tab-overview" class="view active">
+        <div class="hero-banner">
+          <div class="hero-main">
+            <span class="hero-eyebrow">TOTAL ASSETS UNDER MANAGEMENT (AUM)</span>
+            <div id="kpiBalance" class="hero-amount">₹0.00</div>
+            <div class="hero-meta">
+              <span><strong id="kpiCustomers">0</strong> Registered Customers</span>
+              <span>•</span>
+              <span><strong id="kpiAccounts">0</strong> Active Accounts</span>
+              <span>•</span>
+              <span><strong id="kpiTxCount">0</strong> Total Transactions</span>
+            </div>
+          </div>
+          <div class="product-pills">
+            <div class="prod-chip">
+              <span>Savings A/C</span>
+              <strong id="balSavings">₹0.00</strong>
+            </div>
+            <div class="prod-chip">
+              <span>Current A/C</span>
+              <strong id="balCurrent">₹0.00</strong>
+            </div>
+            <div class="prod-chip">
+              <span>Fixed Deposits (FD)</span>
+              <strong id="balFD">₹0.00</strong>
+            </div>
+            <div class="prod-chip">
+              <span>Mutual Funds</span>
+              <strong id="balMF">₹0.00</strong>
+            </div>
+          </div>
+        </div>
+
+        <div class="quick-strip">
+          <button class="quick-tile" data-jump="customers">
+            <span class="qt-badge blue">STEP 1</span>
+            <div>
+              <strong>Add Customer (CIF)</strong>
+              <span>Mandatory before opening A/C</span>
+            </div>
+          </button>
+          <button class="quick-tile" data-jump="products">
+            <span class="qt-badge indigo">STEP 2</span>
+            <div>
+              <strong>Open Account / Book FD</strong>
+              <span>Branch-coded A/C + Interest Calc</span>
+            </div>
+          </button>
+          <button class="quick-tile" data-jump="search">
+            <span class="qt-badge teal">LOOKUP</span>
+            <div>
+              <strong>Search A/C &amp; ATM/Cheque</strong>
+              <span>View card PIN &amp; cheque book range</span>
+            </div>
+          </button>
+          <button class="quick-tile" data-jump="transactions">
+            <span class="qt-badge rose">PAY</span>
+            <div>
+              <strong>ATM / Cheque / Transfer</strong>
+              <span><span id="kpiFlagged">0</span> Flagged Risk Alerts</span>
+            </div>
+          </button>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>Visual Financial Breakdown <span class="card-sub" style="display:inline;margin-left:6px;">• Matplotlib + Pandas + NumPy</span></h2>
+              <p class="card-sub">Live 3-panel statistical visualization (Volume Trend, Type Comparison, Top 5 Accounts)</p>
+            </div>
+            <select id="periodSelect" class="select-sm">
+              <option value="monthly" selected>Monthly View</option>
+              <option value="daily">Daily View</option>
+              <option value="yearly">Yearly View</option>
+            </select>
+          </div>
+
+          <div class="numpy-kpi-strip" id="numpyKpiStrip">
+            <div class="kpi-mini accent-blue"><span>Total Volume</span><strong id="npTotal">₹0.00</strong></div>
+            <div class="kpi-mini accent-green"><span>Mean Amount</span><strong id="npMean">₹0.00</strong></div>
+            <div class="kpi-mini accent-cyan"><span>Median Amount</span><strong id="npMedian">₹0.00</strong></div>
+            <div class="kpi-mini accent-purple"><span>Std Deviation</span><strong id="npStd">₹0.00</strong></div>
+            <div class="kpi-mini accent-amber"><span>Max Amount</span><strong id="npMax">₹0.00</strong></div>
+            <div class="kpi-mini accent-rose"><span>95th Percentile</span><strong id="npP95">₹0.00</strong></div>
+          </div>
+
+          <div class="mpl-breakdown-wrap" id="mplBreakdownWrap">
+            <img id="mplBreakdownImg" class="mpl-breakdown-img hidden" alt="Visual Financial Breakdown Charts" />
+            <div id="svgBreakdownFallback" class="hidden"></div>
+          </div>
+
+          <div id="barChart" class="chart-area" style="display:none;"></div>
+
+          <div class="table-wrap">
+            <table id="periodStatsTable">
+              <thead>
+                <tr>
+                  <th>Period</th>
+                  <th class="num">Count</th>
+                  <th class="num">Total Volume</th>
+                  <th class="num">Average</th>
+                  <th class="num">Maximum</th>
+                  <th class="num">Minimum</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>Deposits vs. Withdrawals vs. Transfers</h2>
+                <p class="card-sub">Channel flow comparison</p>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table id="typeCompTable">
+                <thead>
+                  <tr>
+                    <th>Transaction Type</th>
+                    <th class="num">Count</th>
+                    <th class="num">Total Amount</th>
+                    <th class="num">Average</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>Top Accounts by Transaction Volume</h2>
+                <p class="card-sub">Highest cumulative throughput</p>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table id="topAccTable">
+                <thead>
+                  <tr>
+                    <th>Account Number</th>
+                    <th class="num">Transactions</th>
+                    <th class="num">Total Volume</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: STEP 1 - CUSTOMERS & KYC -->
+      <section id="tab-customers" class="view">
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>Step 1: Register Customer Profile</h2>
+                <p class="card-sub">Select home branch — all accounts under this branch share its 4-digit prefix</p>
+              </div>
+            </div>
+            <form id="createCustomerForm" class="form-grid">
+              <div class="field">
+                <label>Full Name</label>
+                <input name="name" placeholder="e.g. Karthik Rao" required />
+              </div>
+              <div class="field">
+                <label>Primary Account Type</label>
+                <select name="primary_account_type" required>
+                  <option value="Savings">Savings Account (Starts ₹0.00 — Deposit later)</option>
+                  <option value="Current">Current Account (Starts ₹0.00 — Deposit later)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>Home Branch (Account Prefix)</label>
+                <select name="branch_code">
+                  <option value="0402">0402 — Bengaluru MG Road Main (FINC0000402)</option>
+                  <option value="0118">0118 — Kolar Town Branch (FINC0000118)</option>
+                  <option value="0205">0205 — Indiranagar 100ft Road (FINC0000205)</option>
+                  <option value="0310">0310 — Chennai Anna Salai (FINC0000310)</option>
+                  <option value="0512">0512 — Mumbai Fort Corporate (FINC0000512)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>Mobile Number (10 digits)</label>
+                <input name="phone" placeholder="9876543210" required />
+              </div>
+              <div class="field">
+                <label>Email Address</label>
+                <input name="email" type="email" placeholder="karthik@example.com" required />
+              </div>
+              <div class="field">
+                <label>Date of Birth (Age 18+)</label>
+                <input name="dob" type="date" required />
+              </div>
+              <div class="field span-2">
+                <label>Residential Address</label>
+                <input name="address" placeholder="House No, Street, City" required />
+              </div>
+              <div class="span-2">
+                <button type="submit" class="btn btn-primary full">Add Customer &amp; Open Savings / Current A/C</button>
+              </div>
+            </form>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>Delete User Account / Close A/C (Verified)</h2>
+                <p class="card-sub">Requires matching <strong>Customer Name</strong> and <strong>Account Number</strong> (balance must be ₹0.00)</p>
+              </div>
+            </div>
+            <form id="verifiedDeleteForm" class="form-grid">
+              <div class="field">
+                <label>Customer Full Name</label>
+                <input name="customer_name" id="delCustNameInput" placeholder="e.g. Karthik Rao" required />
+              </div>
+              <div class="field">
+                <label>Account Number</label>
+                <input name="account_number" id="delAccNumInput" placeholder="040210XXXXXXXX" required />
+              </div>
+              <div class="span-2 btn-row">
+                <button type="button" id="closeSingleAccBtn" class="btn btn-outline">Close This Account Only</button>
+                <button type="submit" class="btn btn-danger">Delete User &amp; All Accounts</button>
+              </div>
+            </form>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>Registered Customers (Linked by CIF &amp; Name)</h2>
+              <p class="card-sub">Click "+ Open Account" on any customer row to create their Savings, Current, FD, or MF account</p>
+            </div>
+            <input id="customerSearchInput" class="input-sm" placeholder="Search name, CIF, phone..." />
+          </div>
+          <div class="table-wrap">
+            <table id="customersTable">
+              <thead>
+                <tr>
+                  <th>CIF ID</th>
+                  <th>Customer Name</th>
+                  <th>Branch</th>
+                  <th>Phone &amp; Email</th>
+                  <th>Linked Accounts</th>
+                  <th class="num">Total Holdings</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: STEP 2 - ACCOUNTS, FD & MUTUAL FUNDS -->
+      <section id="tab-products" class="view">
+        <div id="noCustomerGate" class="alert-banner hidden">
+          <strong>No Registered Customers Found:</strong> You must register a customer first before opening a Savings, Current, FD, or Mutual Fund account.
+          <button class="btn btn-primary btn-sm" data-jump="customers">Go to Step 1: Add Customer</button>
+        </div>
+
+        <div class="card" id="accountCreationCard">
+          <div class="card-head">
+            <div>
+              <h2>Step 2: Open Savings, Current, FD &amp; Mutual Fund for a Customer</h2>
+              <p class="card-sub">Account number format: <code>[4-digit Branch] + [2-digit Product: 10=Sav, 20=Cur, 30=FD, 40=MF] + [8-digit Serial]</code></p>
+            </div>
+          </div>
+
+          <form id="openAccountForm" class="form-grid-3">
+            <div class="field">
+              <label>Select Customer (CIF + Name)</label>
+              <select name="customer_id" id="customerSelectDropdown" required>
+                <option value="">-- Select Registered Customer --</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>Branch Code (Same Starting Prefix)</label>
+              <select name="branch_code" id="accountBranchSelect">
+                <option value="0402">0402 — Bengaluru MG Road (Prefix 0402...)</option>
+                <option value="0118">0118 — Kolar Town Branch (Prefix 0118...)</option>
+                <option value="0205">0205 — Indiranagar 100ft (Prefix 0205...)</option>
+                <option value="0310">0310 — Chennai Anna Salai (Prefix 0310...)</option>
+                <option value="0512">0512 — Mumbai Fort (Prefix 0512...)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>Account / Product Type</label>
+              <select name="account_type" id="productTypeSelect">
+                <option value="Savings">Savings A/C (Prefix ..10.. | 3.50% p.a.)</option>
+                <option value="Current">Current A/C (Prefix ..20.. | 0.00% p.a.)</option>
+                <option value="FD">Fixed Deposit / FD (Prefix ..30.. | Up to 7.50% p.a.)</option>
+                <option value="MutualFund">Mutual Fund (Prefix ..40.. | ~12.40% XIRR)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>Principal / Deposit Amount (₹)</label>
+              <input name="initial_deposit" id="initialDepositInput" type="number" step="0.01" placeholder="50000.00" required />
+            </div>
+            <div class="field" id="fdTenureField">
+              <label>FD Tenure &amp; Interest Slab</label>
+              <select name="tenure_months" id="fdTenureSelect">
+                <option value="6" data-rate="6.50">6 Months — 6.50% p.a.</option>
+                <option value="12" data-rate="7.10" selected>12 Months — 7.10% p.a.</option>
+                <option value="24" data-rate="7.25">24 Months — 7.25% p.a.</option>
+                <option value="36" data-rate="7.40">36 Months — 7.40% p.a.</option>
+                <option value="60" data-rate="7.50">60 Months — 7.50% p.a.</option>
+              </select>
+            </div>
+            <div class="field" id="mfSchemeField">
+              <label>Mutual Fund Scheme</label>
+              <select name="scheme_name">
+                <option value="Bluechip Equity Growth Fund">Bluechip Equity Growth Fund (12.4%)</option>
+                <option value="Nifty 50 Index Direct Growth">Nifty 50 Index Direct Growth (12.4%)</option>
+                <option value="Balanced Hybrid Advantage Fund">Balanced Hybrid Advantage Fund (12.4%)</option>
+                <option value="Liquid Overnight Debt Fund">Liquid Overnight Debt Fund (12.4%)</option>
+              </select>
+            </div>
+            <div class="field" id="fundingSourceField">
+              <label>Fund From Savings / Current A/C</label>
+              <select name="funding_account_number" id="fundingAccountSelect">
+                <option value="">-- Auto-pick funded Savings / Current A/C --</option>
+              </select>
+            </div>
+
+            <!-- Live Interest & Maturity Calculator Box -->
+            <div class="span-3 calc-preview" id="returnsPreviewBox">
+              <div class="calc-item">
+                <span>Account Prefix Preview</span>
+                <strong id="prevPrefix">040210XXXXXXXX</strong>
+              </div>
+              <div class="calc-item">
+                <span>Applicable Interest / Return</span>
+                <strong id="prevRate">3.50% p.a.</strong>
+              </div>
+              <div class="calc-item">
+                <span>Interest / Gain Customer Receives</span>
+                <strong id="prevInterest" class="text-emerald">₹0.00</strong>
+              </div>
+              <div class="calc-item">
+                <span>Maturity / Projected Value</span>
+                <strong id="prevMaturity" class="text-navy">₹0.00</strong>
+              </div>
+            </div>
+
+            <div class="span-3">
+              <button type="submit" class="btn btn-primary full">Open Account &amp; Issue Instruments</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>All Active Accounts, Interest Earned &amp; Maturity Ledger</h2>
+              <p class="card-sub">Linked by Account Number &amp; Customer Name in Supabase</p>
+            </div>
+            <select id="productFilterSelect" class="select-sm">
+              <option value="ALL">All Products</option>
+              <option value="Savings">Savings A/C</option>
+              <option value="Current">Current A/C</option>
+              <option value="FD">Fixed Deposits (FD)</option>
+              <option value="MutualFund">Mutual Funds</option>
+            </select>
+          </div>
+          <div class="table-wrap">
+            <table id="accountsTable">
+              <thead>
+                <tr>
+                  <th>Account No. &amp; IFSC</th>
+                  <th>Customer Name &amp; CIF</th>
+                  <th>Product</th>
+                  <th class="num">Principal / Bal</th>
+                  <th class="num">Interest Customer Gets</th>
+                  <th class="num">Maturity Value</th>
+                  <th>Maturity / Details</th>
+                  <th>Status / Action</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: SEARCH ACCOUNT & ISSUED ATM/CHEQUE DETAILS -->
+      <section id="tab-search" class="view">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>Search Account by Account Number, Customer Name, or CIF ID</h2>
+              <p class="card-sub">Inspect branch code, IFSC, maturity returns, registered 16-digit ATM Card + PIN, and Cheque Book leaf numbers</p>
+            </div>
+          </div>
+
+          <div class="search-bar-row">
+            <input id="accountSearchQuery" placeholder="Type Account No (e.g. 040210...), Customer Name (e.g. Karthik), or CIF ID..." />
+            <button id="runAccountSearchBtn" class="btn btn-primary">Search Account</button>
+            <button id="clearAccountSearchBtn" class="btn btn-outline">Show All</button>
+          </div>
+
+          <div id="searchCardsGrid" class="account-cards-grid"></div>
+        </div>
+      </section>
+
+      <!-- TAB 5: DEPOSIT, ATM/CHEQUE WITHDRAWAL, TRANSFER, QUEUE & STACK -->
+      <section id="tab-transactions" class="view">
+        <div class="grid-3">
+          <div class="card">
+            <div class="card-head"><h2>Deposit Funds</h2></div>
+            <form id="depositForm" class="stack-form">
+              <div class="field">
+                <label>Destination Account Number</label>
+                <input name="account_number" placeholder="040210XXXXXXXX" required />
+              </div>
+              <div class="field">
+                <label>Deposit Channel</label>
+                <select name="channel">
+                  <option value="Branch Cash">Branch Cash Counter</option>
+                  <option value="NEFT / RTGS">NEFT / RTGS Inward</option>
+                  <option value="UPI / IMPS">UPI / IMPS Credit</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>Amount (₹)</label>
+                <input name="amount" type="number" step="0.01" placeholder="0.00" required />
+              </div>
+              <div class="field">
+                <label>Reference ID (Optional — validated)</label>
+                <input name="reference_id" placeholder="Leave blank to auto-generate (e.g. UTR20261206AA11)" />
+              </div>
+              <div class="field">
+                <label>Remarks</label>
+                <input name="description" placeholder="Optional narration" />
+              </div>
+              <button type="submit" class="btn btn-primary full">Deposit Funds</button>
+            </form>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h2>Withdraw (ATM Card / Cheque / Slip)</h2></div>
+            <form id="withdrawForm" class="stack-form">
+              <div class="field">
+                <label>Source Account Number</label>
+                <input name="account_number" id="withdrawAccInput" placeholder="040210XXXXXXXX" required />
+              </div>
+              <div class="field">
+                <label>Withdrawal Mode</label>
+                <select name="channel" id="withdrawChannelSelect">
+                  <option value="ATM Card">ATM Debit Card (Requires Registered Card + PIN)</option>
+                  <option value="Cheque">Cheque Leaf (Requires Valid Issued Cheque No.)</option>
+                  <option value="Branch Slip">Branch Withdrawal Slip</option>
+                </select>
+              </div>
+
+              <div id="atmFieldsGroup" class="sub-box">
+                <div class="field">
+                  <label>Registered 16-Digit ATM Card Number</label>
+                  <input name="atm_card_number" placeholder="4591XXXXXXXXXXXX" maxlength="16" />
+                </div>
+                <div class="field" style="margin-top:8px;">
+                  <label>4-Digit ATM PIN</label>
+                  <input name="atm_pin" type="password" placeholder="****" maxlength="4" />
+                </div>
+              </div>
+
+              <div id="chequeFieldsGroup" class="sub-box hidden">
+                <div class="field">
+                  <label>Cheque Leaf Number (from Issued Cheque Book)</label>
+                  <input name="cheque_number" placeholder="e.g. 245001" />
+                </div>
+              </div>
+
+              <div class="field">
+                <label>Amount (₹)</label>
+                <input name="amount" type="number" step="0.01" placeholder="0.00" required />
+              </div>
+              <button type="submit" class="btn btn-outline full">Authorize &amp; Withdraw</button>
+            </form>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h2>Fund Transfer</h2></div>
+            <form id="transferForm" class="stack-form">
+              <div class="field">
+                <label>From Account</label>
+                <input name="source_account" placeholder="Source account" required />
+              </div>
+              <div class="field">
+                <label>To Account</label>
+                <input name="destination_account" placeholder="Beneficiary account" required />
+              </div>
+              <div class="field">
+                <label>Transfer Mode</label>
+                <select name="channel">
+                  <option value="IMPS Instant">IMPS Instant</option>
+                  <option value="NEFT">NEFT</option>
+                  <option value="RTGS">RTGS</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>Amount (₹)</label>
+                <input name="amount" type="number" step="0.01" placeholder="0.00" required />
+              </div>
+              <div class="field">
+                <label>Reference ID (Optional — validated)</label>
+                <input name="reference_id" placeholder="Leave blank to auto-generate" />
+              </div>
+              <button type="submit" class="btn btn-primary full">Transfer Now</button>
+            </form>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>Pending Transaction Queue (FIFO)</h2>
+                <p id="queueInfo" class="card-sub">0 queued · 0 on stack</p>
+              </div>
+              <div class="btn-row">
+                <button id="processQueueBtn" class="btn btn-primary btn-sm">Process Next (FIFO)</button>
+                <button id="processAllQueueBtn" class="btn btn-outline btn-sm">Process All (FIFO)</button>
+              </div>
+            </div>
+            <form id="enqueueForm" class="form-grid">
+              <div class="field">
+                <label>Transaction Type</label>
+                <select name="tx_type">
+                  <option value="Deposit">Deposit</option>
+                  <option value="Withdrawal">Withdrawal</option>
+                  <option value="Transfer">Transfer</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>Amount (₹)</label>
+                <input name="amount" type="number" step="0.01" placeholder="0.00" required />
+              </div>
+              <div class="field">
+                <label>Source Account</label>
+                <input name="source_account" placeholder="For Withdraw / Transfer" />
+              </div>
+              <div class="field">
+                <label>Destination Account</label>
+                <input name="destination_account" placeholder="For Deposit / Transfer" />
+              </div>
+              <div class="span-2">
+                <button type="submit" class="btn btn-outline full">Add to Pending Queue</button>
+              </div>
+            </form>
+            <div class="table-wrap" style="margin-top:12px;">
+              <table id="pendingQueueTable">
+                <thead>
+                  <tr>
+                    <th>Ref ID</th>
+                    <th>Type</th>
+                    <th class="num">Amount</th>
+                    <th>Route</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>Recent Stack (LIFO)</h2>
+                <p class="card-sub">Undo reverses the latest transaction in Supabase</p>
+              </div>
+              <button id="undoStackBtn" class="btn btn-danger btn-sm">Undo Last (LIFO)</button>
+            </div>
+            <div class="table-wrap">
+              <table id="stackTable">
+                <thead>
+                  <tr>
+                    <th>UTR Reference</th>
+                    <th>Type &amp; Channel</th>
+                    <th class="num">Amount</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>Transaction Ledger &amp; Per-Account Linked List</h2>
+              <p class="card-sub">Shows channel (ATM Card / Cheque / NEFT), instrument reference, and account holder</p>
+            </div>
+            <div class="btn-row">
+              <input id="filterAccountInput" class="input-sm" placeholder="Enter Account No..." />
+              <button id="filterHistoryBtn" class="btn btn-outline btn-sm">Inspect Account</button>
+              <button id="resetHistoryBtn" class="btn btn-outline btn-sm">Show All</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table id="transactionsTable">
+              <thead>
+                <tr>
+                  <th>UTR Reference</th>
+                  <th>Timestamp</th>
+                  <th>Type &amp; Mode</th>
+                  <th>Holder</th>
+                  <th class="num">Amount</th>
+                  <th>From &rarr; To</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 6: FRAUD MONITOR -->
+      <section id="tab-fraud" class="view">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>Suspicious Transaction Detection</h2>
+              <p class="card-sub">Flags high-value (&ge;₹50k), high velocity, repeated identical transfers, rapid post-deposit withdrawals, and NumPy 3&sigma; outliers</p>
+            </div>
+            <div class="btn-row">
+              <button id="runFraudScanBtn" class="btn btn-outline btn-sm">Run Live Fraud Scan</button>
+              <button id="exportFraudBtn" class="btn btn-primary btn-sm">Export Suspicious Report</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table id="fraudTable">
+              <thead>
+                <tr>
+                  <th>UTR Reference</th>
+                  <th>Timestamp</th>
+                  <th>Type</th>
+                  <th class="num">Amount</th>
+                  <th>Route</th>
+                  <th>Flagged Reasons</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 7: MARKET RATES & REPORTS -->
+      <section id="tab-reports" class="view">
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>Public FX, Gold &amp; Benchmark Rates</h2>
+                <p id="ratesSourceNote" class="card-sub">robots.txt checked with timeout &amp; cached fallback</p>
+              </div>
+              <button id="refreshRatesBtn" class="btn btn-primary btn-sm">Fetch Live Rates</button>
+            </div>
+            <div class="table-wrap">
+              <table id="ratesTable">
+                <thead>
+                  <tr>
+                    <th>Instrument / Pair</th>
+                    <th class="num">Rate</th>
+                    <th>Source</th>
+                    <th>Updated</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>Export Account Statements &amp; Summaries</h2>
+                <p class="card-sub">Generates CSV, TXT, PDF &amp; Matplotlib charts in <code>data/</code></p>
+              </div>
+            </div>
+            <form id="statementForm" class="form-grid">
+              <div class="field span-2">
+                <label>Account Number</label>
+                <input name="account_number" placeholder="040210XXXXXXXX" required />
+              </div>
+              <div class="field">
+                <label>Start Date</label>
+                <input name="start_date" type="date" />
+              </div>
+              <div class="field">
+                <label>End Date</label>
+                <input name="end_date" type="date" />
+              </div>
+              <div class="span-2">
+                <button type="submit" class="btn btn-primary full">Export Account Statement</button>
+              </div>
+            </form>
+
+            <div class="divider"></div>
+
+            <div class="btn-row">
+              <select id="reportPeriodSelect" class="select-sm">
+                <option value="monthly">Monthly Summary</option>
+                <option value="daily">Daily Summary</option>
+                <option value="yearly">Yearly Summary</option>
+              </select>
+              <button id="exportSummaryBtn" class="btn btn-outline">Export Summary &amp; Chart</button>
+            </div>
+
+            <pre id="exportOutput" class="output-box">Exported report paths will appear here...</pre>
+            <div id="exportDownloads" class="download-links"></div>
+            <img id="exportChartPreview" class="chart-preview-img hidden" alt="Generated Financial Chart" />
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <!-- SUPABASE CONNECT & SEED MODAL -->
+  <div id="supabaseModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>Connect &amp; Seed Supabase Cloud Database</h3>
+        <button id="closeSupabaseModalBtn" class="btn btn-outline btn-sm">✕</button>
+      </div>
+      <p class="card-sub" style="margin-bottom:14px;">
+        1) Run <code>supabase_schema.sql</code> in your Supabase SQL Editor.<br />
+        2) Paste your API key from <strong>Project Settings &rarr; API Keys</strong> below.
+      </p>
+      <form id="supabaseConnectForm" class="stack-form">
+        <div class="field">
+          <label>Supabase Project URL</label>
+          <input id="sbUrlInput" name="supabase_url" value="https://blqglhypqeaujvxjarqz.supabase.co" required />
+        </div>
+        <div class="field">
+          <label>Supabase Secret / Publishable API Key</label>
+          <input id="sbKeyInput" name="api_key" type="password" placeholder="sb_secret_... or eyJ..." required />
+        </div>
+        <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--text-secondary);">
+          <input type="checkbox" id="sbPushDataChk" checked style="width:auto;" />
+          Push / Seed demo banking records directly into Supabase on connect
+        </label>
+        <div class="btn-row" style="justify-content:flex-end;margin-top:8px;">
+          <button type="button" id="cancelSupabaseModalBtn" class="btn btn-outline">Cancel</button>
+          <button type="submit" class="btn btn-primary">Connect &amp; Sync Supabase</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- EDIT CUSTOMER MODAL -->
+  <div id="editCustomerModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>Edit Customer Profile</h3>
+        <button id="closeEditCustModalBtn" class="btn btn-outline btn-sm">✕</button>
+      </div>
+      <form id="editCustomerForm" class="stack-form">
+        <input type="hidden" name="customer_id" id="editCustId" />
+        <div class="field"><label>Full Name</label><input name="name" id="editCustName" required /></div>
+        <div class="field"><label>10-digit Phone</label><input name="phone" id="editCustPhone" required /></div>
+        <div class="field"><label>Email</label><input name="email" id="editCustEmail" type="email" required /></div>
+        <div class="field"><label>Address</label><input name="address" id="editCustAddress" required /></div>
+        <div class="btn-row" style="justify-content:flex-end;margin-top:8px;">
+          <button type="button" id="cancelEditCustBtn" class="btn btn-outline">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save Changes</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

@@ -12,7 +12,7 @@ A unified, full-stack Python 3 banking and financial intelligence system combini
 ## 1. Setup & Installation
 
 ```powershell
-cd C:\Users\Alzaara\pyproj
+cd FINCORE_Banking_System
 pip install -r requirements.txt
 ```
 
@@ -25,7 +25,7 @@ pip install -r requirements.txt
 3. Copy `.env.example` to `.env` (or configure directly inside the Desktop GUI):
    ```env
    SUPABASE_URL=https://YOUR_PROJECT_ID.supabase.co
-   SUPABASE_SECRET_KEY=YOUR_SUPABASE_SECRET_OR_ANON_KEY
+   SUPABASE_SECRET_KEY=YOUR_SERVER_SIDE_SECRET_KEY
    ```
    > **Tip:** In the Desktop GUI (`python gui_app.py`), click **⚙ Configure Supabase** in the sidebar to test your credentials, save `.env`, and push the sample dataset into Supabase with one click!
    > Without `.env`, the app runs seamlessly using local `data/` JSON/CSV storage.
@@ -49,3 +49,17 @@ Then open **http://127.0.0.1:8000** in your browser.
 ```powershell
 python main.py
 ```
+
+
+## 4. Database refresh behavior
+
+The web portal calls `GET /api/refresh` before loading dashboard data. The Python
+server reloads customers, accounts, and transactions from the configured backend,
+so records added directly in Supabase become visible after a browser refresh.
+If the request fails, check the server terminal for the database/API error.
+
+**Security:** this project handles banking-style personal and financial data.
+Keep `.env` on the Python server only; never place a Supabase secret/service-role
+key in browser JavaScript or commit `.env` to Git. Do not create unrestricted
+public SELECT policies for customer/account/transaction tables. Configure access
+for a trusted server-side role and appropriate authentication before real use.

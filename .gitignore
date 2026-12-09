@@ -37,3 +37,6 @@ dist/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Local banking records (may contain customer/account data)
+data/transactions.json

@@ -113,6 +113,21 @@ class BankingRequestHandler(BaseHTTPRequestHandler):
 
             svc = self._require_service()
 
+            # Reload the in-memory service cache from the active database when the
+            # browser requests a refresh. This makes rows inserted directly in
+            # Supabase visible without restarting the Python server.
+            if path == "/api/refresh":
+                svc.load_all_data()
+                return self._send_json(
+                    {
+                        "ok": True,
+                        "db_mode": svc.db_mode,
+                        "customers_count": len(svc.customers),
+                        "accounts_count": len(svc.list_accounts()),
+                        "transactions_count": len(svc.transactions),
+                    }
+                )
+
             if path == "/api/overview":
                 accounts = svc.list_accounts()
                 flagged = detector.scan_all_transactions_dicts(svc.transactions)

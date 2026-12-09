@@ -1,170 +1,296 @@
-"""Financial data analysis module using Pandas and NumPy."""
+"""Financial data analysis module using pure Python and NumPy (no Pandas DLLs)."""
 
-from typing import Any, Dict, List
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import numpy as np
-import pandas as pd
 
 from models import Transaction
 
 
-def transactions_to_dataframe(transactions: List[Transaction]) -> pd.DataFrame:
-    """Convert a list of Transaction objects into a typed Pandas DataFrame."""
+class _RecordTable:
+    """Lightweight DataFrame-like container compatible with web_server.py and report_generator.py."""
+
+    def __init__(self, rows: List[Dict[str, Any]], columns: List[str]) -> None:
+        self.columns = list(columns)
+        self._rows: List[Dict[str, Any]] = [
+            {col: row.get(col) for col in self.columns} for row in rows
+        ]
+
+    @property
+    def empty(self) -> bool:
+        return len(self._rows) == 0
+
+    def __len__(self) -> int:
+        return len(self._rows)
+
+    def __getitem__(self, key: str) -> List[Any]:
+        if key not in self.columns:
+            raise KeyError(key)
+        return [r.get(key) for r in self._rows]
+
+    def tail(self, n: int) -> "_RecordTable":
+        return _RecordTable(self._rows[-n:] if n > 0 else [], self.columns)
+
+    def head(self, n: int) -> "_RecordTable":
+        return _RecordTable(self._rows[:n] if n > 0 else [], self.columns)
+
+    @property
+    def iloc(self) -> "_IlocView":
+        return _IlocView(self)
+
+    def to_dict(self, orient: str = "records") -> List[Dict[str, Any]]:
+        if orient != "records":
+            raise ValueError(f"Unsupported orient: {orient}")
+        return [dict(r) for r in self._rows]
+
+    def to_string(self, index: bool = False) -> str:
+        if not self._rows:
+            return "No data available."
+        headers = (["index"] if index else []) + self.columns
+        str_rows: List[List[str]] = []
+        for idx, r in enumerate(self._rows):
+            vals = ([str(idx)] if index else []) + [str(r.get(c, "")) for c in self.columns]
+            str_rows.append(vals)
+
+        widths = [len(h) for h in headers]
+        for sr in str_rows:
+            for i, cell in enumerate(sr):
+                widths[i] = max(widths[i], len(cell))
+
+        sep = "  "
+        header_line = sep.join(h.ljust(widths[i]) for i, h in enumerate(headers))
+        body_lines = [
+            sep.join(sr[i].ljust(widths[i]) for i in range(len(headers))) for sr in str_rows
+        ]
+        return "\n".join([header_line, *body_lines])
+
+
+class _IlocView:
+    def __init__(self, table: _RecordTable) -> None:
+        self._table = table
+
+    def __getitem__(self, slicer: slice) -> _RecordTable:
+        return _RecordTable(self._table._rows[slicer], self._table.columns)
+
+
+def _parse_amount(val: Any) -> float:
+    try:
+        num = float(val)
+        return 0.0 if np.isnan(num) or np.isinf(num) else num
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _normalize_row(raw: Dict[str, Any]) -> Dict[str, Any]:
+    ts = str(raw.get("timestamp") or "").strip()
+    return {
+        "reference_id": str(raw.get("reference_id") or ""),
+        "timestamp": ts if len(ts) >= 10 and ts[4:5] == "-" and ts[7:8] == "-" else None,
+        "tx_type": str(raw.get("tx_type") or ""),
+        "channel": str(raw.get("channel") or ""),
+        "amount": _parse_amount(raw.get("amount")),
+        "source_account": str(raw.get("source_account") or ""),
+        "destination_account": str(raw.get("destination_account") or ""),
+        "status": str(raw.get("status") or ""),
+        "description": str(raw.get("description") or ""),
+        "flag_reasons": str(raw.get("flag_reasons") or ""),
+    }
+
+
+def transactions_to_dataframe(transactions: List[Transaction]) -> _RecordTable:
+    """Convert Transaction objects (or dicts) into a lightweight record table."""
+    cols = [
+        "reference_id",
+        "timestamp",
+        "tx_type",
+        "amount",
+        "source_account",
+        "destination_account",
+        "status",
+        "description",
+        "flag_reasons",
+    ]
     if not transactions:
-        return pd.DataFrame(
-            columns=[
-                "reference_id",
-                "timestamp",
-                "tx_type",
-                "amount",
-                "source_account",
-                "destination_account",
-                "status",
-                "description",
-                "flag_reasons",
-            ]
-        )
+        return _RecordTable([], cols)
 
-    rows = [tx.to_csv_dict() for tx in transactions]
-    df = pd.DataFrame(rows)
-    df["timestamp"] = pd.to_datetime(df["timestamp"], format="mixed", errors="coerce")
-    df["amount"] = pd.to_numeric(df["amount"], errors="coerce").fillna(0.0)
-    return df
-
-
-def _completed_transactions(df: pd.DataFrame) -> pd.DataFrame:
-    """Filter DataFrame to valid monetary transactions (Success and Flagged)."""
-    if df.empty:
-        return df.copy()
-    valid = df[df["status"].isin(["Success", "Flagged"])].copy()
-    return valid.dropna(subset=["timestamp"])
+    rows: List[Dict[str, Any]] = []
+    for tx in transactions:
+        if isinstance(tx, dict):
+            rows.append(_normalize_row(tx))
+        elif hasattr(tx, "to_csv_dict"):
+            rows.append(_normalize_row(tx.to_csv_dict()))
+        else:
+            rows.append(
+                _normalize_row(
+                    {
+                        "reference_id": getattr(tx, "reference_id", ""),
+                        "timestamp": getattr(tx, "timestamp", ""),
+                        "tx_type": getattr(tx, "tx_type", ""),
+                        "amount": getattr(tx, "amount", 0.0),
+                        "source_account": getattr(tx, "source_account", ""),
+                        "destination_account": getattr(tx, "destination_account", ""),
+                        "status": getattr(tx, "status", ""),
+                        "description": getattr(tx, "description", ""),
+                        "flag_reasons": getattr(tx, "flag_reasons", ""),
+                    }
+                )
+            )
+    return _RecordTable(rows, cols)
 
 
-def filter_df_for_period_scope(df: pd.DataFrame, period: str = "M") -> tuple[pd.DataFrame, str]:
-    """Scope DataFrame for Type Comparison & Top Accounts based on D/M/Y view."""
-    valid = _completed_transactions(df)
-    if valid.empty:
-        return df.copy(), "All-Time"
+def _completed_rows(table: Any) -> List[Dict[str, Any]]:
+    rows = table._rows if isinstance(table, _RecordTable) else [_normalize_row(r) for r in (table or [])]
+    return [
+        r for r in rows if r.get("status") in {"Success", "Flagged"} and r.get("timestamp")
+    ]
+
+
+def filter_df_for_period_scope(df: Any, period: str = "M") -> Tuple[_RecordTable, str]:
+    """Scope transactions for Type Comparison & Top Accounts based on D/M/Y view."""
+    all_rows = df._rows if isinstance(df, _RecordTable) else [_normalize_row(r) for r in (df or [])]
+    cols = df.columns if isinstance(df, _RecordTable) else [
+        "reference_id", "timestamp", "tx_type", "amount",
+        "source_account", "destination_account", "status", "description", "flag_reasons",
+    ]
+    valid = _completed_rows(df)
+    if not valid:
+        return _RecordTable(all_rows, cols), "All-Time"
 
     raw = period.upper().strip()
     if raw in {"D", "DAILY"}:
-        # Latest 7 active dates for meaningful daily breakdown
-        unique_days = sorted(valid["timestamp"].dt.strftime("%Y-%m-%d").unique())
+        unique_days = sorted({str(r["timestamp"])[:10] for r in valid})
         recent_days = set(unique_days[-7:])
-        scoped = df[df["timestamp"].dt.strftime("%Y-%m-%d").isin(recent_days)].copy()
-        return scoped, "Latest 7 Active Days"
+        scoped = [
+            r for r in all_rows if r.get("timestamp") and str(r["timestamp"])[:10] in recent_days
+        ]
+        return _RecordTable(scoped, cols), "Latest 7 Active Days"
     if raw in {"M", "MONTHLY"}:
-        latest_month = valid["timestamp"].dt.strftime("%Y-%m").max()
-        scoped = df[df["timestamp"].dt.strftime("%Y-%m") == latest_month].copy()
-        return scoped, str(latest_month)
-    return df.copy(), "All-Time"
+        latest_month = max(str(r["timestamp"])[:7] for r in valid)
+        scoped = [
+            r for r in all_rows if r.get("timestamp") and str(r["timestamp"])[:7] == latest_month
+        ]
+        return _RecordTable(scoped, cols), latest_month
+    return _RecordTable(all_rows, cols), "All-Time"
 
 
-def get_period_statistics(df: pd.DataFrame, period: str = "M") -> pd.DataFrame:
-    """Compute transaction count, total, average, max, and min grouped by D/M/Y or daily/monthly/yearly."""
-    valid = _completed_transactions(df)
-    if valid.empty:
-        return pd.DataFrame(
-            columns=["period", "tx_count", "total_amount", "avg_amount", "max_amount", "min_amount", "std_amount"]
-        )
+def _period_key(ts_str: str, raw_period: str) -> str:
+    if raw_period in {"D", "DAILY"}:
+        return ts_str[:10]
+    if raw_period in {"Y", "YEARLY"}:
+        return ts_str[:4]
+    return ts_str[:7]
+
+
+def get_period_statistics(df: Any, period: str = "M") -> _RecordTable:
+    """Compute transaction count, total, average, max, min, and std grouped by period."""
+    cols = ["period", "tx_count", "total_amount", "avg_amount", "max_amount", "min_amount", "std_amount"]
+    valid = _completed_rows(df)
+    if not valid:
+        return _RecordTable([], cols)
 
     raw = period.upper().strip()
-    if raw in {"D", "DAILY"}:
-        valid["period"] = valid["timestamp"].dt.strftime("%Y-%m-%d")
-    elif raw in {"Y", "YEARLY"}:
-        valid["period"] = valid["timestamp"].dt.strftime("%Y")
-    else:
-        valid["period"] = valid["timestamp"].dt.strftime("%Y-%m")
+    buckets: Dict[str, List[float]] = {}
+    for r in valid:
+        pkey = _period_key(str(r["timestamp"]), raw)
+        buckets.setdefault(pkey, []).append(_parse_amount(r.get("amount")))
 
-    grouped = (
-        valid.groupby("period", as_index=False)["amount"]
-        .agg(
-            tx_count="count",
-            total_amount="sum",
-            avg_amount="mean",
-            max_amount="max",
-            min_amount="min",
-            std_amount=lambda s: float(np.std(s.to_numpy(dtype=float), ddof=0)),
+    out_rows: List[Dict[str, Any]] = []
+    for pkey in sorted(buckets.keys()):
+        arr = np.asarray(buckets[pkey], dtype=float)
+        out_rows.append(
+            {
+                "period": pkey,
+                "tx_count": int(arr.size),
+                "total_amount": round(float(np.sum(arr)), 2),
+                "avg_amount": round(float(np.mean(arr)), 2),
+                "max_amount": round(float(np.max(arr)), 2),
+                "min_amount": round(float(np.min(arr)), 2),
+                "std_amount": round(float(np.std(arr, ddof=0)), 2),
+            }
         )
-        .sort_values("period")
-        .reset_index(drop=True)
-    )
-
-    for col in ["total_amount", "avg_amount", "max_amount", "min_amount", "std_amount"]:
-        grouped[col] = grouped[col].round(2)
-    return grouped
+    return _RecordTable(out_rows, cols)
 
 
-def compare_transaction_types(df: pd.DataFrame) -> pd.DataFrame:
-    """Compare Deposit, Withdrawal, and Transfer counts, totals, averages, and volume share."""
-    valid = _completed_transactions(df)
-    if valid.empty:
-        return pd.DataFrame(
-            columns=["tx_type", "tx_count", "total_amount", "avg_amount", "max_amount", "min_amount", "share_pct"]
+def compare_transaction_types(df: Any) -> _RecordTable:
+    """Compare Deposit, Withdrawal, and Transfer counts, totals, averages, and share."""
+    cols = ["tx_type", "tx_count", "total_amount", "avg_amount", "max_amount", "min_amount", "share_pct"]
+    valid = _completed_rows(df)
+    if not valid:
+        return _RecordTable([], cols)
+
+    buckets: Dict[str, List[float]] = {}
+    for r in valid:
+        tx_type = str(r.get("tx_type") or "Unknown")
+        buckets.setdefault(tx_type, []).append(_parse_amount(r.get("amount")))
+
+    grand_total = sum(float(np.sum(np.asarray(vals, dtype=float))) for vals in buckets.values())
+    rows: List[Dict[str, Any]] = []
+    for tx_type, vals in buckets.items():
+        arr = np.asarray(vals, dtype=float)
+        tot = float(np.sum(arr))
+        share = round((tot / grand_total) * 100.0, 2) if grand_total > 0 else 0.0
+        rows.append(
+            {
+                "tx_type": tx_type,
+                "tx_count": int(arr.size),
+                "total_amount": round(tot, 2),
+                "avg_amount": round(float(np.mean(arr)), 2),
+                "max_amount": round(float(np.max(arr)), 2),
+                "min_amount": round(float(np.min(arr)), 2),
+                "share_pct": share,
+            }
         )
 
-    summary = (
-        valid.groupby("tx_type", as_index=False)["amount"]
-        .agg(
-            tx_count="count",
-            total_amount="sum",
-            avg_amount="mean",
-            max_amount="max",
-            min_amount="min",
-        )
-    )
-    grand_total = float(np.sum(summary["total_amount"].to_numpy(dtype=float)))
-    if grand_total > 0:
-        summary["share_pct"] = (summary["total_amount"] / grand_total * 100.0).round(2)
-    else:
-        summary["share_pct"] = 0.0
-
-    for col in ["total_amount", "avg_amount", "max_amount", "min_amount"]:
-        summary[col] = summary[col].round(2)
-    return summary.sort_values("total_amount", ascending=False).reset_index(drop=True)
+    rows.sort(key=lambda x: x["total_amount"], reverse=True)
+    return _RecordTable(rows, cols)
 
 
-def top_accounts_by_volume(df: pd.DataFrame, top_n: int = 5) -> pd.DataFrame:
-    """Rank accounts by total transaction volume (combined inflows and outflows)."""
-    valid = _completed_transactions(df)
-    if valid.empty:
-        return pd.DataFrame(columns=["account_number", "tx_count", "total_volume", "avg_tx_amount"])
+def top_accounts_by_volume(df: Any, top_n: int = 5) -> _RecordTable:
+    """Rank accounts by combined inflow/outflow transaction volume."""
+    cols = ["account_number", "tx_count", "total_volume", "avg_tx_amount"]
+    valid = _completed_rows(df)
+    if not valid:
+        return _RecordTable([], cols)
 
-    records: List[Dict[str, Any]] = []
-    for _, row in valid.iterrows():
-        src = str(row.get("source_account") or "").strip()
-        dst = str(row.get("destination_account") or "").strip()
-        amt = float(row["amount"])
+    acct_amounts: Dict[str, List[float]] = {}
+    for r in valid:
+        src = str(r.get("source_account") or "").strip()
+        dst = str(r.get("destination_account") or "").strip()
+        amt = _parse_amount(r.get("amount"))
         if src:
-            records.append({"account_number": src, "amount": amt})
+            acct_amounts.setdefault(src, []).append(amt)
         if dst and dst != src:
-            records.append({"account_number": dst, "amount": amt})
+            acct_amounts.setdefault(dst, []).append(amt)
 
-    if not records:
-        return pd.DataFrame(columns=["account_number", "tx_count", "total_volume", "avg_tx_amount"])
+    if not acct_amounts:
+        return _RecordTable([], cols)
 
-    acct_df = pd.DataFrame(records)
-    ranked = (
-        acct_df.groupby("account_number", as_index=False)["amount"]
-        .agg(tx_count="count", total_volume="sum", avg_tx_amount="mean")
-        .sort_values(["total_volume", "tx_count"], ascending=[False, False])
-        .head(top_n)
-        .reset_index(drop=True)
-    )
-    ranked["total_volume"] = ranked["total_volume"].round(2)
-    ranked["avg_tx_amount"] = ranked["avg_tx_amount"].round(2)
-    return ranked
+    ranked_rows: List[Dict[str, Any]] = []
+    for acct, vals in acct_amounts.items():
+        arr = np.asarray(vals, dtype=float)
+        ranked_rows.append(
+            {
+                "account_number": acct,
+                "tx_count": int(arr.size),
+                "total_volume": round(float(np.sum(arr)), 2),
+                "avg_tx_amount": round(float(np.mean(arr)), 2),
+            }
+        )
+
+    ranked_rows.sort(key=lambda x: (x["total_volume"], x["tx_count"]), reverse=True)
+    return _RecordTable(ranked_rows[:top_n], cols)
 
 
-def overall_numpy_summary(df: pd.DataFrame) -> Dict[str, Any]:
+def overall_numpy_summary(df: Any) -> Dict[str, Any]:
     """Compute overall statistical KPIs across transactions using NumPy."""
-    total_records = len(df)
-    failed_count = int((df["status"] == "Failed").sum()) if not df.empty else 0
-    flagged_count = int((df["status"] == "Flagged").sum()) if not df.empty else 0
-    reversed_count = int((df["status"] == "Reversed").sum()) if not df.empty else 0
+    all_rows = df._rows if isinstance(df, _RecordTable) else [_normalize_row(r) for r in (df or [])]
+    total_records = len(all_rows)
+    failed_count = sum(1 for r in all_rows if r.get("status") == "Failed")
+    flagged_count = sum(1 for r in all_rows if r.get("status") == "Flagged")
+    reversed_count = sum(1 for r in all_rows if r.get("status") == "Reversed")
 
-    valid = _completed_transactions(df)
-    if valid.empty:
+    valid = _completed_rows(df)
+    if not valid:
         return {
             "total_records": total_records,
             "completed_count": 0,
@@ -180,7 +306,7 @@ def overall_numpy_summary(df: pd.DataFrame) -> Dict[str, Any]:
             "p95_amount": 0.0,
         }
 
-    amounts = valid["amount"].to_numpy(dtype=float)
+    amounts = np.asarray([_parse_amount(r.get("amount")) for r in valid], dtype=float)
     return {
         "total_records": total_records,
         "completed_count": int(amounts.size),
@@ -198,36 +324,57 @@ def overall_numpy_summary(df: pd.DataFrame) -> Dict[str, Any]:
 
 
 class FinancialAnalyzer:
-    """Object-oriented wrapper around Pandas/NumPy analytics for web API and report compatibility."""
+    """Object-oriented analytics wrapper for web API and report compatibility."""
 
-    def __init__(self, transactions: List[Transaction]) -> None:
-        self.transactions = transactions
-        self.df = transactions_to_dataframe(transactions)
+    def __init__(self, transactions: Iterable[Transaction]) -> None:
+        self.transactions = list(transactions)
+        self.df = transactions_to_dataframe(self.transactions)
 
-    def period_stats(self, period: str = "monthly") -> pd.DataFrame:
+    def period_stats(self, period: str = "monthly") -> _RecordTable:
         stats = get_period_statistics(self.df, period=period)
+        cols = ["period", "count", "total", "average", "max", "min"]
         if stats.empty:
-            return pd.DataFrame(columns=["period", "count", "total", "average", "max", "min"])
-        return stats.rename(
-            columns={
-                "tx_count": "count",
-                "total_amount": "total",
-                "avg_amount": "average",
-                "max_amount": "max",
-                "min_amount": "min",
+            return _RecordTable([], cols)
+        rows = [
+            {
+                "period": r["period"],
+                "count": r["tx_count"],
+                "total": r["total_amount"],
+                "average": r["avg_amount"],
+                "max": r["max_amount"],
+                "min": r["min_amount"],
             }
-        )[["period", "count", "total", "average", "max", "min"]]
-
-    def type_comparison(self) -> pd.DataFrame:
-        comp = compare_transaction_types(self.df)
-        if comp.empty:
-            return pd.DataFrame(columns=["tx_type", "count", "total_amount", "average_amount"])
-        return comp.rename(columns={"tx_count": "count", "avg_amount": "average_amount"})[
-            ["tx_type", "count", "total_amount", "average_amount"]
+            for r in stats.to_dict("records")
         ]
+        return _RecordTable(rows, cols)
 
-    def top_accounts_by_volume(self, top_n: int = 5) -> pd.DataFrame:
+    def type_comparison(self) -> _RecordTable:
+        comp = compare_transaction_types(self.df)
+        cols = ["tx_type", "count", "total_amount", "average_amount"]
+        if comp.empty:
+            return _RecordTable([], cols)
+        rows = [
+            {
+                "tx_type": r["tx_type"],
+                "count": r["tx_count"],
+                "total_amount": r["total_amount"],
+                "average_amount": r["avg_amount"],
+            }
+            for r in comp.to_dict("records")
+        ]
+        return _RecordTable(rows, cols)
+
+    def top_accounts_by_volume(self, top_n: int = 5) -> _RecordTable:
         top = top_accounts_by_volume(self.df, top_n=top_n)
+        cols = ["account_number", "tx_count", "total_volume"]
         if top.empty:
-            return pd.DataFrame(columns=["account_number", "tx_count", "total_volume"])
-        return top[["account_number", "tx_count", "total_volume"]]
+            return _RecordTable([], cols)
+        rows = [
+            {
+                "account_number": r["account_number"],
+                "tx_count": r["tx_count"],
+                "total_volume": r["total_volume"],
+            }
+            for r in top.to_dict("records")
+        ]
+        return _RecordTable(rows, cols)

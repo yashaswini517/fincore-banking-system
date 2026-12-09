@@ -178,6 +178,9 @@ updateWithdrawChannelUI();
 
 async function refreshAll() {
   try {
+    // Pull the latest rows from Supabase before rendering dashboard data.
+    // The backend refreshes its cache from the database on this endpoint.
+    await apiGet("/api/refresh");
     const overview = await apiGet("/api/overview");
     if (overview.db_mode === "supabase") {
       document.getElementById("dbStatusTitle").textContent = "Supabase Connected";

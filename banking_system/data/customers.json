@@ -1,0 +1,122 @@
+[
+  {
+    "customer_id": "CUST-28A8AF",
+    "name": "Yashaswini",
+    "phone": "9213456789",
+    "email": "Yashaswini@gmail.com",
+    "address": "Bangalore",
+    "dob": "2000-01-01",
+    "kyc_status": "Verified",
+    "created_at": "2026-12-06T16:06:31"
+  },
+  {
+    "customer_id": "CUST-B52718",
+    "name": "Ram",
+    "phone": "9876543219",
+    "email": "ram@gmail.com",
+    "address": "Bangalore",
+    "dob": "1990-01-01",
+    "kyc_status": "Verified",
+    "created_at": "2026-12-06T16:07:27"
+  },
+  {
+    "customer_id": "CUST-3718C0",
+    "name": "Aarav Sharma",
+    "phone": "9876543210",
+    "email": "aarav.sharma@example.com",
+    "address": "12 MG Road, Bengaluru",
+    "dob": "1995-04-14",
+    "kyc_status": "Verified",
+    "created_at": "2026-12-06T16:07:33"
+  },
+  {
+    "customer_id": "CUST-D91B5A",
+    "name": "Priya Nair",
+    "phone": "9823456781",
+    "email": "priya.nair@example.com",
+    "address": "44 Marine Drive, Kochi",
+    "dob": "1992-08-22",
+    "kyc_status": "Verified",
+    "created_at": "2026-12-06T16:07:33"
+  },
+  {
+    "customer_id": "CUST-15D53D",
+    "name": "Rohan Verma",
+    "phone": "9765432109",
+    "email": "rohan.verma@example.com",
+    "address": "88 Civil Lines, Jaipur",
+    "dob": "1988-11-05",
+    "kyc_status": "Verified",
+    "created_at": "2026-12-06T16:07:33"
+  },
+  {
+    "customer_id": "CUST-9589E7",
+    "name": "Ananya Iyer",
+    "phone": "9911223344",
+    "email": "ananya.iyer@example.com",
+    "address": "21 Anna Salai, Chennai",
+    "dob": "1998-01-30",
+    "kyc_status": "Verified",
+    "created_at": "2026-12-06T16:07:33"
+  },
+  {
+    "customer_id": "CUST-AC9122",
+    "name": "Vikram Kulkarni",
+    "phone": "9845012345",
+    "email": "vikram.k@example.com",
+    "address": "7 FC Road, Pune",
+    "dob": "1985-06-19",
+    "kyc_status": "Verified",
+    "created_at": "2026-12-06T16:07:33"
+  },
+  {
+    "customer_id": "CUST-F7886D",
+    "name": "Aarav Sharma",
+    "phone": "9876543210",
+    "email": "aarav.sharma@example.com",
+    "address": "12 MG Road, Bengaluru",
+    "dob": "1995-04-14",
+    "kyc_status": "Verified",
+    "created_at": "2026-12-06T16:09:19"
+  },
+  {
+    "customer_id": "CUST-E49C50",
+    "name": "Priya Nair",
+    "phone": "9823456781",
+    "email": "priya.nair@example.com",
+    "address": "44 Marine Drive, Kochi",
+    "dob": "1992-08-22",
+    "kyc_status": "Verified",
+    "created_at": "2026-12-06T16:09:19"
+  },
+  {
+    "customer_id": "CUST-445C68",
+    "name": "Rohan Verma",
+    "phone": "9765432109",
+    "email": "rohan.verma@example.com",
+    "address": "88 Civil Lines, Jaipur",
+    "dob": "1988-11-05",
+    "kyc_status": "Verified",
+    "created_at": "2026-12-06T16:09:19"
+  },
+  {
+    "customer_id": "CUST-C67DBF",
+    "name": "Ananya Iyer",
+    "phone": "9911223344",
+    "email": "ananya.iyer@example.com",
+    "address": "21 Anna Salai, Chennai",
+    "dob": "1998-01-30",
+    "kyc_status": "Verified",
+    "created_at": "2026-12-06T16:09:19"
+  },
+  {
+    "customer_id": "CUST-3B33C5",
+    "name": "Vikram Kulkarni",
+    "phone": "9845012345",
+    "email": "vikram.k@example.com",
+    "address": "7 FC Road, Pune",
+    "dob": "1985-06-19",
+    "kyc_status": "Verified",
+    "created_at": "2026-12-06T16:09:19"
+  }
+]

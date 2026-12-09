@@ -113,6 +113,21 @@ class BankingRequestHandler(BaseHTTPRequestHandler):
 
             svc = self._require_service()
 
+            # Reload the in-memory service cache from the active database when the
+            # browser requests a refresh. This makes rows inserted directly in
+            # Supabase visible without restarting the Python server.
+            if path == "/api/refresh":
+                svc.load_all_data()
+                return self._send_json(
+                    {
+                        "ok": True,
+                        "db_mode": svc.db_mode,
+                        "customers_count": len(svc.customers),
+                        "accounts_count": len(svc.list_accounts()),
+                        "transactions_count": len(svc.transactions),
+                    }
+                )
+
             if path == "/api/overview":
                 accounts = svc.list_accounts()
                 flagged = detector.scan_all_transactions_dicts(svc.transactions)
@@ -234,22 +249,11 @@ class BankingRequestHandler(BaseHTTPRequestHandler):
 
                 fig.tight_layout(pad=1.8)
                 buf = io.BytesIO()
-                try:
-                    fig.savefig(
-                        buf,
-                        format="png",
-                        dpi=130,
-                        bbox_inches="tight",
-                        facecolor="#ffffff",
-                    )
-                    img_bytes = buf.getvalue()
-                finally:
-                    buf.close()
-                    fig.clear()
-
+                fig.savefig(buf, format="png", dpi=130, bbox_inches="tight", facecolor="#ffffff")
+                img_bytes = buf.getvalue()
                 self.send_response(200)
                 self.send_header("Content-Type", "image/png")
-                self.send_header("Cache-Control", "no-store, max-age=0")
+                self.send_header("Cache-Control", "no-store")
                 self.send_header("Content-Length", str(len(img_bytes)))
                 self.end_headers()
                 self.wfile.write(img_bytes)
@@ -283,21 +287,10 @@ class BankingRequestHandler(BaseHTTPRequestHandler):
 
             self._send_json({"error": f"Unknown endpoint: {path}"}, status=404)
 
-        except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
-            print("[FINVAULT-WEB] Client disconnected during GET response.")
-
         except (BankingError, ValueError) as exc:
-            try:
-                self._send_json({"error": str(exc)}, status=400)
-            except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
-                print("[FINVAULT-WEB] Client disconnected before GET error response.")
-
+            self._send_json({"error": str(exc)}, status=400)
         except Exception as exc:
-            print(f"[FINVAULT-WEB] GET error: {exc}")
-            try:
-                self._send_json({"error": f"Server error: {exc}"}, status=500)
-            except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
-                print("[FINVAULT-WEB] Client disconnected before GET error response.")
+            self._send_json({"error": f"Server error: {exc}"}, status=500)
 
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
@@ -534,21 +527,10 @@ class BankingRequestHandler(BaseHTTPRequestHandler):
 
             self._send_json({"error": f"Unknown endpoint: {path}"}, status=404)
 
-        except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
-            print("[FINVAULT-WEB] Client disconnected during POST response.")
-
         except (BankingError, ValueError) as exc:
-            try:
-                self._send_json({"error": str(exc)}, status=400)
-            except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
-                print("[FINVAULT-WEB] Client disconnected before POST error response.")
-
+            self._send_json({"error": str(exc)}, status=400)
         except Exception as exc:
-            print(f"[FINVAULT-WEB] POST error: {exc}")
-            try:
-                self._send_json({"error": f"Server error: {exc}"}, status=500)
-            except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
-                print("[FINVAULT-WEB] Client disconnected before POST error response.")
+            self._send_json({"error": f"Server error: {exc}"}, status=500)
 
     def log_message(self, format: str, *args) -> None:
         print(f"[FINVAULT-WEB] {self.address_string()} - {format % args}")

@@ -6,7 +6,6 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
-import pandas as pd
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.backends.backend_pdf import PdfPages
 from matplotlib.figure import Figure
@@ -185,7 +184,14 @@ class ReportGenerator:
         top_df = top_accounts_by_volume(df, top_n=5)
 
         key = period.upper().strip()
-        period_label = {"D": "Daily", "DAILY": "Daily", "M": "Monthly", "MONTHLY": "Monthly", "Y": "Yearly", "YEARLY": "Yearly"}.get(key, "Monthly")
+        period_label = {
+            "D": "Daily",
+            "DAILY": "Daily",
+            "M": "Monthly",
+            "MONTHLY": "Monthly",
+            "Y": "Yearly",
+            "YEARLY": "Yearly",
+        }.get(key, "Monthly")
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         txt_path = os.path.join(self.reports_dir, f"financial_summary_{period_label.lower()}_{stamp}.txt")
 
@@ -229,7 +235,7 @@ class ReportGenerator:
             fig = Figure(figsize=(9, 4.5))
             FigureCanvasAgg(fig)
             ax = fig.add_subplot(111)
-            ax.bar(period_df["period"].astype(str), period_df["total_amount"], color="#2563eb")
+            ax.bar([str(x) for x in period_df["period"]], period_df["total_amount"], color="#2563eb")
             ax.set_title(f"{period_label} Transaction Volume")
             ax.set_xlabel("Period")
             ax.set_ylabel("Total Amount")

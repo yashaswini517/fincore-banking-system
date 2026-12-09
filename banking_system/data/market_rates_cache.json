@@ -1,0 +1,182 @@
+{
+  "source": "Live Web (European Central Bank)",
+  "url": "https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html",
+  "fetched_at": "2026-12-07 21:28:25",
+  "base_currency": "EUR",
+  "rates": [
+    {
+      "currency": "USD",
+      "name": "US dollar",
+      "rate_per_eur": 1.0865,
+      "inr_value": 92.73
+    },
+    {
+      "currency": "JPY",
+      "name": "Japanese yen",
+      "rate_per_eur": 174.31,
+      "inr_value": 0.58
+    },
+    {
+      "currency": "CZK",
+      "name": "Czech koruna",
+      "rate_per_eur": 24.387,
+      "inr_value": 4.13
+    },
+    {
+      "currency": "DKK",
+      "name": "Danish krone",
+      "rate_per_eur": 7.4734,
+      "inr_value": 13.48
+    },
+    {
+      "currency": "GBP",
+      "name": "Pound sterling",
+      "rate_per_eur": 0.8367,
+      "inr_value": 120.41
+    },
+    {
+      "currency": "HUF",
+      "name": "Hungarian forint",
+      "rate_per_eur": 369.35,
+      "inr_value": 0.27
+    },
+    {
+      "currency": "PLN",
+      "name": "Polish zloty",
+      "rate_per_eur": 4.43,
+      "inr_value": 22.74
+    },
+    {
+      "currency": "RON",
+      "name": "Romanian leu",
+      "rate_per_eur": 5.3491,
+      "inr_value": 18.84
+    },
+    {
+      "currency": "SEK",
+      "name": "Swedish krona",
+      "rate_per_eur": 11.214,
+      "inr_value": 8.98
+    },
+    {
+      "currency": "CHF",
+      "name": "Swiss franc",
+      "rate_per_eur": 0.9259,
+      "inr_value": 108.81
+    },
+    {
+      "currency": "ISK",
+      "name": "Icelandic krona",
+      "rate_per_eur": 137.0,
+      "inr_value": 0.74
+    },
+    {
+      "currency": "NOK",
+      "name": "Norwegian krone",
+      "rate_per_eur": 10.744,
+      "inr_value": 9.38
+    },
+    {
+      "currency": "TRY",
+      "name": "Turkish lira",
+      "rate_per_eur": 55.4345,
+      "inr_value": 1.82
+    },
+    {
+      "currency": "AUD",
+      "name": "Australian dollar",
+      "rate_per_eur": 1.6482,
+      "inr_value": 61.13
+    },
+    {
+      "currency": "BRL",
+      "name": "Brazilian real",
+      "rate_per_eur": 6.1798,
+      "inr_value": 16.3
+    },
+    {
+      "currency": "CAD",
+      "name": "Canadian dollar",
+      "rate_per_eur": 1.5447,
+      "inr_value": 65.22
+    },
+    {
+      "currency": "CNY",
+      "name": "Chinese yuan renminbi",
+      "rate_per_eur": 7.2423,
+      "inr_value": 13.91
+    },
+    {
+      "currency": "HKD",
+      "name": "Hong Kong dollar",
+      "rate_per_eur": 8.5116,
+      "inr_value": 11.84
+    },
+    {
+      "currency": "IDR",
+      "name": "Indonesian rupiah",
+      "rate_per_eur": 19963.79,
+      "inr_value": 0.01
+    },
+    {
+      "currency": "ILS",
+      "name": "Israeli shekel",
+      "rate_per_eur": 3.582,
+      "inr_value": 28.13
+    },
+    {
+      "currency": "INR",
+      "name": "Indian rupee",
+      "rate_per_eur": 100.751,
+      "inr_value": 1.0
+    },
+    {
+      "currency": "KRW",
+      "name": "South Korean won",
+      "rate_per_eur": 1425.84,
+      "inr_value": 0.07
+    },
+    {
+      "currency": "MXN",
+      "name": "Mexican peso",
+      "rate_per_eur": 21.5174,
+      "inr_value": 4.68
+    },
+    {
+      "currency": "MYR",
+      "name": "Malaysian ringgit",
+      "rate_per_eur": 4.5231,
+      "inr_value": 22.27
+    },
+    {
+      "currency": "NZD",
+      "name": "New Zealand dollar",
+      "rate_per_eur": 2.0119,
+      "inr_value": 50.08
+    },
+    {
+      "currency": "PHP",
+      "name": "Philippine peso",
+      "rate_per_eur": 69.724,
+      "inr_value": 1.44
+    },
+    {
+      "currency": "SGD",
+      "name": "Singapore dollar",
+      "rate_per_eur": 1.4051,
+      "inr_value": 71.7
+    },
+    {
+      "currency": "THB",
+      "name": "Thai baht",
+      "rate_per_eur": 36.783,
+      "inr_value": 2.74
+    },
+    {
+      "currency": "ZAR",
+      "name": "South African rand",
+      "rate_per_eur": 18.9007,
+      "inr_value": 5.33
+    }
+  ]
+}

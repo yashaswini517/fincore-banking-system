@@ -182,13 +182,6 @@ async function refreshAll() {
     // The backend refreshes its cache from the database on this endpoint.
     await apiGet("/api/refresh");
     const overview = await apiGet("/api/overview");
-    if (overview.db_mode === "supabase") {
-      document.getElementById("dbStatusTitle").textContent = "Supabase Connected";
-      document.getElementById("dbStatusSub").textContent = overview.supabase_url.replace("https://", "");
-    } else {
-      document.getElementById("dbStatusTitle").textContent = "Local Fallback DB";
-      document.getElementById("dbStatusSub").textContent = "Click to connect Supabase";
-    }
 
     document.getElementById("kpiCustomers").textContent = overview.customers_count;
     document.getElementById("kpiAccounts").textContent = overview.accounts_count;
@@ -214,8 +207,6 @@ async function refreshAll() {
       loadRates(),
     ]);
   } catch (err) {
-    document.getElementById("dbStatusTitle").textContent = "Check .env Config";
-    document.getElementById("dbStatusSub").textContent = err.message.slice(0, 32);
     showToast(err.message, true);
   }
 }
@@ -946,34 +937,6 @@ document.getElementById("editCustomerForm").addEventListener("submit", async (e)
     const body = Object.fromEntries(new FormData(e.target).entries());
     const res = await apiPost("/api/customers/update", body);
     document.getElementById("editCustomerModal").classList.add("hidden");
-    showToast(res.message);
-    await refreshAll();
-  } catch (err) {
-    showToast(err.message, true);
-  }
-});
-
-// Supabase Modal & Seed Demo Data
-function openSupabaseModal() {
-  document.getElementById("supabaseModal").classList.remove("hidden");
-}
-function closeSupabaseModal() {
-  document.getElementById("supabaseModal").classList.add("hidden");
-}
-document.getElementById("openSupabaseModalBtn").addEventListener("click", openSupabaseModal);
-document.getElementById("dbStatusPill").addEventListener("click", openSupabaseModal);
-document.getElementById("closeSupabaseModalBtn").addEventListener("click", closeSupabaseModal);
-document.getElementById("cancelSupabaseModalBtn").addEventListener("click", closeSupabaseModal);
-
-document.getElementById("supabaseConnectForm").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  try {
-    const res = await apiPost("/api/supabase/connect", {
-      supabase_url: document.getElementById("sbUrlInput").value.trim(),
-      api_key: document.getElementById("sbKeyInput").value.trim(),
-      push_data: document.getElementById("sbPushDataChk").checked,
-    });
-    closeSupabaseModal();
     showToast(res.message);
     await refreshAll();
   } catch (err) {

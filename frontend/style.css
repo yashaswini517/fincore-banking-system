@@ -106,21 +106,6 @@ code, pre { font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 1
 
 .rail-bottom { padding-top: 16px; border-top: 1px solid var(--border); }
 
-.storage-pill {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  background: var(--emerald-bg);
-  color: var(--emerald);
-  padding: 10px 12px;
-  border-radius: var(--radius-sm);
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.db-sub { display: block; font-size: 11px; color: #047857; margin-top: 2px; word-break: break-all; }
-.status-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--emerald); flex-shrink: 0; }
-
 .workspace { flex: 1; padding: 26px 34px 60px; max-width: 1340px; }
 .header { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 22px; }
 .header h1 { font-size: 22px; font-weight: 700; color: var(--text); }
@@ -465,5 +450,3 @@ th.num, td.num { text-align: right; font-family: 'JetBrains Mono', monospace; }
   border-radius: var(--radius-sm);
   background: #ffffff;
 }
-.storage-pill { cursor: pointer; }
-.storage-pill:hover { border-color: var(--royal); }

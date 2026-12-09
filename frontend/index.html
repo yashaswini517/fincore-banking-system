@@ -44,13 +44,6 @@
       </div>
 
       <div class="rail-bottom">
-        <div id="dbStatusPill" class="storage-pill">
-          <span class="status-dot"></span>
-          <div>
-            <div id="dbStatusTitle">Supabase Cloud DB</div>
-            <code id="dbStatusSub" class="db-sub">Connecting...</code>
-          </div>
-        </div>
       </div>
     </aside>
 
@@ -61,7 +54,6 @@
           <p id="viewSubtitle" class="header-sub">Step 1: Register Customer &rarr; Step 2: Open Branch-Prefixed Account / FD / MF &rarr; Step 3: Transact via ATM, Cheque or NEFT</p>
         </div>
         <div class="header-actions">
-          <button class="btn btn-outline" id="openSupabaseModalBtn">Connect Supabase</button>
           <button class="btn btn-outline" id="seedDemoBtn">Seed Demo Data</button>
           <button class="btn btn-outline" data-jump="customers">+ Add Customer</button>
           <button class="btn btn-primary" data-jump="products">+ Open Account / FD</button>
@@ -797,38 +789,6 @@
           </div>
         </div>
       </section>
-    </div>
-  </div>
-
-  <!-- SUPABASE CONNECT & SEED MODAL -->
-  <div id="supabaseModal" class="modal-backdrop hidden">
-    <div class="modal-card">
-      <div class="modal-head">
-        <h3>Connect &amp; Seed Supabase Cloud Database</h3>
-        <button id="closeSupabaseModalBtn" class="btn btn-outline btn-sm">✕</button>
-      </div>
-      <p class="card-sub" style="margin-bottom:14px;">
-        1) Run <code>supabase_schema.sql</code> in your Supabase SQL Editor.<br />
-        2) Paste your API key from <strong>Project Settings &rarr; API Keys</strong> below.
-      </p>
-      <form id="supabaseConnectForm" class="stack-form">
-        <div class="field">
-          <label>Supabase Project URL</label>
-          <input id="sbUrlInput" name="supabase_url" value="https://blqglhypqeaujvxjarqz.supabase.co" required />
-        </div>
-        <div class="field">
-          <label>Supabase Secret / Publishable API Key</label>
-          <input id="sbKeyInput" name="api_key" type="password" placeholder="sb_secret_... or eyJ..." required />
-        </div>
-        <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--text-secondary);">
-          <input type="checkbox" id="sbPushDataChk" checked style="width:auto;" />
-          Push / Seed demo banking records directly into Supabase on connect
-        </label>
-        <div class="btn-row" style="justify-content:flex-end;margin-top:8px;">
-          <button type="button" id="cancelSupabaseModalBtn" class="btn btn-outline">Cancel</button>
-          <button type="submit" class="btn btn-primary">Connect &amp; Sync Supabase</button>
-        </div>
-      </form>
     </div>
   </div>
 

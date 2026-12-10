@@ -83,9 +83,7 @@ CREATE INDEX IF NOT EXISTS idx_accounts_customer_id ON public.accounts(customer_
 CREATE INDEX IF NOT EXISTS idx_accounts_customer_name ON public.accounts(customer_name);
 CREATE INDEX IF NOT EXISTS idx_transactions_timestamp ON public.transactions(timestamp);
 
-ALTER TABLE public.customers DISABLE ROW LEVEL SECURITY;
-ALTER TABLE public.accounts DISABLE ROW LEVEL SECURITY;
-ALTER TABLE public.transactions DISABLE ROW LEVEL SECURITY;
 
+-- Row Level Security intentionally remains enabled. Add authenticated policies as needed.
 -- Refresh PostgREST schema cache immediately
 NOTIFY pgrst, 'reload schema';

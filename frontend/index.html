@@ -11,39 +11,43 @@
     <aside class="rail">
       <div class="rail-top">
         <div class="brand">
-          <div class="brand-logo">Y</div>
+          <div class="brand-logo" aria-hidden="true">F</div>
           <div>
             <div class="brand-name">FINCORE Bank</div>
             <div class="brand-tag">Core Banking &amp; Branch Desk</div>
           </div>
         </div>
 
-        <nav class="rail-nav">
+        <nav class="rail-nav" aria-label="Primary">
           <button class="rail-link active" data-tab="overview">
-            <span class="dot"></span> Dashboard &amp; Analytics
+            <span class="nav-icon" aria-hidden="true">⌂</span> Dashboard
           </button>
           <button class="rail-link" data-tab="customers">
-            <span class="dot"></span> 1. Customers &amp; KYC
+            <span class="nav-icon" aria-hidden="true">♙</span> Customers &amp; KYC
           </button>
           <button class="rail-link" data-tab="products">
-            <span class="dot"></span> 2. Accounts, FD &amp; Mutual Funds
+            <span class="nav-icon" aria-hidden="true">▣</span> Accounts &amp; products
           </button>
           <button class="rail-link" data-tab="search">
-            <span class="dot"></span> 3. Balance Enquiry &amp; Lookup
+            <span class="nav-icon" aria-hidden="true">⌕</span> Account lookup
           </button>
           <button class="rail-link" data-tab="transactions">
-            <span class="dot"></span> 4. Deposit, ATM/Cheque Withdraw
+            <span class="nav-icon" aria-hidden="true">⇄</span> Transactions
           </button>
           <button class="rail-link" data-tab="fraud">
-            <span class="dot"></span> 5. Risk &amp; Fraud Monitor
+            <span class="nav-icon" aria-hidden="true">◇</span> Risk monitoring
           </button>
           <button class="rail-link" data-tab="reports">
-            <span class="dot"></span> 6. Market Rates &amp; Reports
+            <span class="nav-icon" aria-hidden="true">▤</span> Rates &amp; reports
           </button>
         </nav>
       </div>
 
       <div class="rail-bottom">
+<<<<<<< HEAD
+=======
+        <div class="branch-status"><span class="status-indicator" aria-hidden="true"></span><span><strong>Branch operations</strong><small>Core banking workspace</small></span></div>
+>>>>>>> origin/alzaara
       </div>
     </aside>
 
@@ -95,6 +99,20 @@
             </div>
           </div>
         </div>
+
+        <section class="market-ticker" aria-label="Market rates marquee">
+          <div class="ticker-heading">
+            <span class="ticker-live-dot" aria-hidden="true"></span>
+            <div><strong>Market pulse</strong><small id="marketTickerSource">Loading live rates</small></div>
+          </div>
+          <div class="ticker-window">
+            <div class="ticker-track" id="marketTickerTrack" aria-live="off">
+              <div class="ticker-group"><span class="ticker-loading">Loading FX, gold and RBI rates…</span></div>
+            </div>
+          </div>
+          <button id="marketTickerToggle" class="ticker-toggle" type="button" aria-label="Pause rate ticker" aria-pressed="false">Ⅱ</button>
+          <button class="ticker-link" type="button" data-jump="reports">All rates <span aria-hidden="true">↗</span></button>
+        </section>
 
         <div class="quick-strip">
           <button class="quick-tile" data-jump="customers">

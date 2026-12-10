@@ -789,29 +789,73 @@ document.getElementById("resetHistoryBtn").addEventListener("click", () => {
   loadTransactions().catch((e) => showToast(e.message, true));
 });
 
+function formatMarketRates(rates) {
+  const eurRow = rates.find((x) => x.Pair && x.Pair.startsWith("EUR / INR"));
+  const eurInr = eurRow ? parseFloat(String(eurRow.Rate).replace(/[₹,]/g, "")) : 89.32;
+
+  return rates.map((r) => {
+    let pair = r.Pair;
+    let rate = String(r.Rate || "");
+    if (pair === "EUR / JPY") {
+      const jpyPerEur = parseFloat(rate.replace(/[₹,]/g, ""));
+      if (jpyPerEur > 0 && eurInr > 0) {
+        pair = "100 JPY / INR (Japanese Yen)";
+        rate = fmtMoney((eurInr / jpyPerEur) * 100);
+      }
+    } else if (!rate.includes("₹") && !rate.includes("%")) {
+      const num = parseFloat(rate.replace(/,/g, ""));
+      if (!Number.isNaN(num)) rate = fmtMoney(num);
+    }
+    return { ...r, Pair: pair, Rate: rate };
+  });
+}
+
+function renderMarketTicker(rates, mode) {
+  const track = document.getElementById("marketTickerTrack");
+  const source = document.getElementById("marketTickerSource");
+  const firstGroup = document.createElement("div");
+  firstGroup.className = "ticker-group";
+
+  const addRateItems = (group, isDuplicate = false) => {
+    if (isDuplicate) group.setAttribute("aria-hidden", "true");
+    rates.forEach((rate) => {
+      const item = document.createElement("span");
+      item.className = "ticker-item";
+      const pair = document.createElement("span");
+      pair.className = "ticker-pair";
+      pair.textContent = rate.Pair.startsWith("Gold")
+        ? "Gold · 24K / 10g"
+        : rate.Pair.startsWith("100 JPY")
+          ? "100 JPY / INR"
+          : rate.Pair.startsWith("RBI Repo")
+            ? "RBI Repo Rate"
+            : rate.Pair.split(" (")[0];
+      const value = document.createElement("strong");
+      value.className = "ticker-value";
+      value.textContent = rate.Rate;
+      const provider = document.createElement("small");
+      provider.className = "ticker-provider";
+      provider.textContent = rate.Source.includes("ECB")
+        ? "ECB"
+        : rate.Source.replace(/ Benchmark$/, "");
+      item.append(pair, value, provider);
+      group.append(item);
+    });
+  };
+
+  addRateItems(firstGroup);
+  const duplicateGroup = firstGroup.cloneNode(true);
+  duplicateGroup.setAttribute("aria-hidden", "true");
+  track.replaceChildren(firstGroup, duplicateGroup);
+  source.textContent = mode.includes("Live Web") ? "ECB live · INR" : "Rates snapshot · INR";
+}
+
 async function loadRates() {
   try {
     const { rates, mode } = await apiGet("/api/rates");
     document.getElementById("ratesSourceNote").textContent = mode;
-
-    const eurRow = rates.find((x) => x.Pair && x.Pair.startsWith("EUR / INR"));
-    const eurInr = eurRow ? parseFloat(String(eurRow.Rate).replace(/[₹,]/g, "")) : 89.32;
-
-    const formatted = rates.map((r) => {
-      let pair = r.Pair;
-      let rate = String(r.Rate || "");
-      if (pair === "EUR / JPY") {
-        const jpyPerEur = parseFloat(rate.replace(/[₹,]/g, ""));
-        if (jpyPerEur > 0 && eurInr > 0) {
-          pair = "100 JPY / INR (Japanese Yen)";
-          rate = fmtMoney((eurInr / jpyPerEur) * 100);
-        }
-      } else if (!rate.includes("₹") && !rate.includes("%")) {
-        const num = parseFloat(rate.replace(/,/g, ""));
-        if (!Number.isNaN(num)) rate = fmtMoney(num);
-      }
-      return { ...r, Pair: pair, Rate: rate };
-    });
+    const formatted = formatMarketRates(rates);
+    renderMarketTicker(formatted, mode);
 
     document.querySelector("#ratesTable tbody").innerHTML = formatted
       .map((r) => `
@@ -825,8 +869,18 @@ async function loadRates() {
       .join("");
   } catch (err) {
     document.getElementById("ratesSourceNote").textContent = err.message;
+    document.getElementById("marketTickerSource").textContent = "Rates unavailable";
   }
 }
+
+document.getElementById("marketTickerToggle").addEventListener("click", (event) => {
+  const button = event.currentTarget;
+  const paused = button.getAttribute("aria-pressed") !== "true";
+  button.setAttribute("aria-pressed", String(paused));
+  button.setAttribute("aria-label", paused ? "Resume rate ticker" : "Pause rate ticker");
+  button.textContent = paused ? "▶" : "Ⅱ";
+  document.querySelector(".market-ticker").classList.toggle("is-paused", paused);
+});
 
 document.getElementById("refreshRatesBtn").addEventListener("click", async () => {
   await loadRates();
